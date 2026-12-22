@@ -1,25 +1,45 @@
 mod commands;
+mod fsops;
+mod health;
+mod open_in;
+mod storage;
+mod tree;
 
-use commands::*;
+#[cfg(test)]
+mod tests;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(fsops::UndoState::default())
         .invoke_handler(tauri::generate_handler![
-            commands::create_project,
             commands::list_projects,
+            commands::default_location,
+            commands::create_project,
+            commands::import_project,
             commands::rename_project,
             commands::delete_project,
-            commands::import_project,
-            commands::get_project_tree,
-            commands::create_folder,
-            commands::create_file,
+            commands::update_filters,
+            commands::get_project,
+            commands::check_health,
+            commands::open_project_in,
+            commands::create_entry,
             commands::delete_entry,
             commands::rename_entry,
-            commands::get_ascii_tree,
-            commands::get_flat_paths,
+            commands::move_entry,
+            commands::undo_last,
+            commands::create_structure,
+            commands::read_for_apply,
+            commands::apply_files,
+            commands::list_templates,
+            commands::save_template,
+            commands::add_template,
+            commands::delete_template,
+            commands::read_files,
+            commands::save_text_file,
+            commands::save_binary_file,
             commands::export_as_zip,
         ])
         .run(tauri::generate_context!())

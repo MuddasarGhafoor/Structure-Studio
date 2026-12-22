@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Structure Studio</title>
+    <script>
+      // Set before the first paint so the window does not flash the wrong theme
+      const theme = localStorage.getItem("theme");
+      if (theme ? theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches) {
+        document.documentElement.classList.add("dark");
+      }
+    </script>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>

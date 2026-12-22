@@ -1,587 +1,542 @@
-use serde::{Deserialize, Serialize};
+use crate::fsops::{self, FileChange, UndoOp, UndoState};
+use crate::health::{self, Issue};
+use crate::storage::{self, ProjectMeta, StructureEntry, Template};
+use crate::open_in;
+use crate::tree::{self, TreeNode};
+use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-use walkdir::WalkDir;
+use tauri::State;
 use zip::write::SimpleFileOptions;
 
-// ─── Data Structures ───────────────────────────────────────────────
+/// Files above this size are left out of the AI export
+const MAX_EXPORT_FILE: u64 = 512 * 1024;
+/// Files above this size are saved in templates without their contents
+const MAX_TEMPLATE_FILE: u64 = 100 * 1024;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct TreeNode {
-    pub name: String,
-    pub path: String,
-    pub is_dir: bool,
-    pub children: Vec<TreeNode>,
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string()
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct ProjectMeta {
-    pub id: String,
-    pub name: String,
-    pub path: String,
-    pub is_imported: bool,
-    pub skip_patterns: Vec<String>,
-    pub created_at: String,
-}
-
-#[derive(Serialize, Deserialize, Default)]
-struct AppMeta {
-    projects: Vec<ProjectMeta>,
-}
-
-// ─── Utility Functions ─────────────────────────────────────────────
-
-fn get_app_dir() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".structure-studio")
-}
-
-fn get_metadata_path() -> PathBuf {
-    get_app_dir().join("metadata.json")
-}
-
-fn get_projects_dir() -> PathBuf {
-    get_app_dir().join("projects")
-}
-
-fn read_metadata() -> AppMeta {
-    let path = get_metadata_path();
-    if path.exists() {
-        match fs::read_to_string(&path) {
-            Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-            Err(_) => AppMeta::default(),
-        }
-    } else {
-        AppMeta::default()
+/// Returns None for binary files.
+fn read_text(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.contains(&0) {
+        return None;
     }
+    String::from_utf8(bytes).ok()
 }
 
-fn save_metadata(meta: &AppMeta) -> Result<(), String> {
-    let dir = get_app_dir();
-    if !dir.exists() {
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    }
-    let content = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
-    fs::write(get_metadata_path(), content).map_err(|e| e.to_string())
-}
-
-fn generate_id() -> String {
-    let duration = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    format!("{:x}", duration.as_nanos())
-}
-
-fn get_project_by_id<'a>(meta: &'a AppMeta, id: &str) -> Option<&'a ProjectMeta> {
-    meta.projects.iter().find(|p| p.id == id)
-}
-
-fn find_project_path(project_id: &str) -> Result<PathBuf, String> {
-    let meta = read_metadata();
-    let project = get_project_by_id(&meta, project_id)
-        .ok_or_else(|| "Project not found".to_string())?;
-    let path = PathBuf::from(&project.path);
-    if !path.exists() {
-        return Err(format!(
-            "Project path does not exist: {}",
-            project.path
-        ));
-    }
-    Ok(path)
-}
-
-fn should_skip(name: &str, patterns: &[String]) -> bool {
-    patterns.iter().any(|p| name == p)
-}
-
-fn build_tree(dir: &Path, skip_patterns: &[String]) -> Result<TreeNode, String> {
-    let name = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| dir.to_string_lossy().to_string());
-    let path_str = dir.to_string_lossy().to_string();
-    let mut children: Vec<TreeNode> = Vec::new();
-
-    let entries = fs::read_dir(dir).map_err(|e| e.to_string())?;
-    let mut entries: Vec<_> = entries.filter_map(|e| e.ok()).collect();
-
-    // Sort: directories first, then files, both alphabetically
-    entries.sort_by(|a, b| {
-        let a_is_dir = a.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        let b_is_dir = b.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        match (a_is_dir, b_is_dir) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => {
-                let a_name = a.file_name().to_string_lossy().to_lowercase();
-                let b_name = b.file_name().to_string_lossy().to_lowercase();
-                a_name.cmp(&b_name)
-            }
-        }
-    });
-
-    for entry in entries {
-        let entry_path = entry.path();
-        let entry_name = entry.file_name().to_string_lossy().to_string();
-
-        if should_skip(&entry_name, skip_patterns) {
-            continue;
-        }
-
-        let file_type = match entry.file_type() {
-    Ok(ft) => ft,
-    Err(_) => continue,
-};
-
-        if file_type.is_dir() {
-            children.push(build_tree(&entry_path, skip_patterns)?);
-        } else if file_type.is_file() {
-            children.push(TreeNode {
-                name: entry_name,
-                path: entry_path.to_string_lossy().to_string(),
-                is_dir: false,
-                children: vec![],
-            });
-        }
-        // Skip symlinks and special files
-    }
-
-    Ok(TreeNode {
-        name,
-        path: path_str,
-        is_dir: true,
-        children,
-    })
-}
-
-fn generate_ascii_tree(node: &TreeNode, prefix: &str, is_last: bool, is_root: bool) -> String {
-    let mut result = String::new();
-
-    if !is_root {
-        let connector = if is_last { "└── " } else { "├── " };
-        let icon = if node.is_dir { "📁 " } else { "📄 " };
-        result.push_str(&format!("{}{}{}{}\n", prefix, connector, icon, node.name));
-    } else {
-        result.push_str(&format!("📁 {}/\n", node.name));
-    }
-
-    let child_count = node.children.len();
-    for (i, child) in node.children.iter().enumerate() {
-        let child_is_last = i == child_count - 1;
-        let new_prefix = if is_root {
-            "".to_string()
-        } else if is_last {
-            format!("{}    ", prefix)
-        } else {
-            format!("{}│   ", prefix)
-        };
-        result.push_str(&generate_ascii_tree(child, &new_prefix, child_is_last, false));
-    }
-
-    result
-}
-
-fn collect_flat_paths(node: &TreeNode, base: &str) -> Vec<String> {
-    let mut paths = Vec::new();
-    let current_path = if base.is_empty() {
-        format!("{}/", node.name)
-    } else {
-        format!("{}/{}", base, node.name)
-    };
-
-    if node.is_dir {
-        paths.push(format!("{}/", current_path));
-    } else {
-        paths.push(current_path.clone());
-    }
-
-    for child in &node.children {
-        paths.extend(collect_flat_paths(child, &current_path));
-    }
-
-    paths
-}
-
-// ─── Project Management Commands ───────────────────────────────────
-
-#[tauri::command]
-pub fn create_project(project_name: String) -> Result<ProjectMeta, String> {
-    let name = project_name.trim().to_string();
-    if name.is_empty() {
-        return Err("Project name cannot be empty".to_string());
-    }
-
-    // Sanitize name
-    let safe_name: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
-        .collect();
-
-    let mut meta = read_metadata();
-
-    if meta.projects.iter().any(|p| p.name == safe_name) {
-        return Err(format!("A project with the name '{}' already exists", safe_name));
-    }
-
-    let projects_dir = get_projects_dir();
-    if !projects_dir.exists() {
-        fs::create_dir_all(&projects_dir).map_err(|e| e.to_string())?;
-    }
-
-    let project_path = projects_dir.join(&safe_name);
-    if project_path.exists() {
-        return Err("A folder with this name already exists".to_string());
-    }
-
-    fs::create_dir_all(&project_path).map_err(|e| e.to_string())?;
-
-    let project = ProjectMeta {
-        id: generate_id(),
-        name: safe_name.clone(),
-        path: project_path.to_string_lossy().to_string(),
-        is_imported: false,
-        skip_patterns: vec![],
-        created_at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            .to_string(),
-    };
-
-    meta.projects.push(project.clone());
-    save_metadata(&meta)?;
-
-    Ok(project)
-}
+// ─── Projects ──────────────────────────────────────────────────────
 
 #[tauri::command]
 pub fn list_projects() -> Result<Vec<ProjectMeta>, String> {
-    let meta = read_metadata();
-    Ok(meta.projects)
+    Ok(storage::read_metadata()?.projects)
 }
 
 #[tauri::command]
-pub fn rename_project(project_id: String, new_name: String) -> Result<ProjectMeta, String> {
-    let name = new_name.trim().to_string();
-    if name.is_empty() {
-        return Err("Project name cannot be empty".to_string());
-    }
-
-    let safe_name: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
-        .collect();
-
-    let mut meta = read_metadata();
-    let project = meta
-        .projects
-        .iter_mut()
-        .find(|p| p.id == project_id)
-        .ok_or("Project not found")?;
-
-    let old_path = PathBuf::from(&project.path);
-    let parent = old_path.parent().unwrap_or_else(|| Path::new("."));
-    let new_path = parent.join(&safe_name);
-
-    if new_path.exists() && new_path != old_path {
-        return Err("A folder with this name already exists".to_string());
-    }
-
-    // Rename on disk
-    if old_path.exists() {
-        fs::rename(&old_path, &new_path).map_err(|e| e.to_string())?;
-    }
-
-    project.name = safe_name;
-    project.path = new_path.to_string_lossy().to_string();
-
-    let updated = project.clone();
-    save_metadata(&meta)?;
-    Ok(updated)
+pub fn default_location() -> String {
+    storage::projects_dir().to_string_lossy().to_string()
 }
 
+/// `location` is the folder the project folder is created in.
 #[tauri::command]
-pub fn delete_project(project_id: String) -> Result<(), String> {
-    let mut meta = read_metadata();
-    let project = meta
-        .projects
-        .iter()
-        .find(|p| p.id == project_id)
-        .ok_or("Project not found")?;
+pub fn create_project(project_name: String, location: Option<String>) -> Result<ProjectMeta, String> {
+    let name = fsops::validate_name(&project_name)?;
+    let mut meta = storage::read_metadata()?;
+    if meta.projects.iter().any(|p| p.name == name) {
+        return Err(format!("A project with the name '{}' already exists", name));
+    }
 
-    let path = PathBuf::from(&project.path);
+    let default = storage::projects_dir();
+    let parent = location.map(PathBuf::from).unwrap_or_else(|| default.clone());
+    // Only the app's own folder is created on demand. A chosen one that is gone is an error.
+    if parent != default && !parent.is_dir() {
+        return Err(format!("The folder {} does not exist", parent.display()));
+    }
+    let path = parent.join(&name);
     if path.exists() {
-        fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
+        return Err(format!("{} already exists", path.display()));
     }
+    fs::create_dir_all(&path).map_err(|e| e.to_string())?;
 
-    meta.projects.retain(|p| p.id != project_id);
-    save_metadata(&meta)?;
-    Ok(())
+    let project = ProjectMeta {
+        id: storage::generate_id(),
+        name,
+        path: path.to_string_lossy().to_string(),
+        is_imported: false,
+        skip_patterns: vec![],
+        use_gitignore: false,
+        created_at: storage::now_secs(),
+    };
+    meta.projects.push(project.clone());
+    storage::save_metadata(&meta)?;
+    Ok(project)
 }
 
 #[tauri::command]
 pub fn import_project(
     folder_path: String,
     skip_patterns: Vec<String>,
+    use_gitignore: bool,
     project_name: String,
 ) -> Result<ProjectMeta, String> {
     let path = PathBuf::from(&folder_path);
-    if !path.exists() || !path.is_dir() {
-        return Err("The selected folder does not exist or is not a directory".to_string());
+    if !path.is_dir() {
+        return Err("Only folders can be imported".to_string());
     }
+    fs::read_dir(&path).map_err(|e| format!("Cannot read directory: {}", e))?;
 
     let name = project_name.trim().to_string();
     if name.is_empty() {
         return Err("Project name cannot be empty".to_string());
     }
-
-    let mut meta = read_metadata();
-
+    let mut meta = storage::read_metadata()?;
     if meta.projects.iter().any(|p| p.name == name) {
         return Err(format!("A project with the name '{}' already exists", name));
     }
 
-    // Verify we can read the directory
-    fs::read_dir(&path).map_err(|e| format!("Cannot read directory: {}", e))?;
-
     let project = ProjectMeta {
-        id: generate_id(),
+        id: storage::generate_id(),
         name,
         path: folder_path,
         is_imported: true,
-        skip_patterns: skip_patterns.clone(),
-        created_at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            .to_string(),
+        skip_patterns,
+        use_gitignore,
+        created_at: storage::now_secs(),
     };
-
     meta.projects.push(project.clone());
-    save_metadata(&meta)?;
-
+    storage::save_metadata(&meta)?;
     Ok(project)
 }
 
-// ─── Tree & File System Commands ───────────────────────────────────
-
 #[tauri::command]
-pub fn get_project_tree(project_id: String) -> Result<TreeNode, String> {
-    let project_path = find_project_path(&project_id)?;
-    let meta = read_metadata();
-    let project = get_project_by_id(&meta, &project_id)
-        .ok_or("Project not found")?;
-    let tree = build_tree(&project_path, &project.skip_patterns)?;
-    Ok(tree)
-}
-
-#[tauri::command]
-pub fn create_folder(project_id: String, parent_path: String, folder_name: String) -> Result<TreeNode, String> {
-    let name = folder_name.trim().to_string();
-    if name.is_empty() {
-        return Err("Folder name cannot be empty".to_string());
-    }
-
-    let safe_name: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == ' ' { c } else { '_' })
-        .collect();
-
-    let parent = PathBuf::from(&parent_path);
-    if !parent.exists() {
-        return Err("Parent path does not exist".to_string());
-    }
-
-    let new_folder = parent.join(&safe_name);
-    if new_folder.exists() {
-        return Err(format!("'{}' already exists", safe_name));
-    }
-
-    fs::create_dir_all(&new_folder).map_err(|e| e.to_string())?;
-
-    // Return the full updated tree
-    let project_path = find_project_path(&project_id)?;
-    let meta = read_metadata();
-    let project = get_project_by_id(&meta, &project_id)
-        .ok_or("Project not found")?;
-    let tree = build_tree(&project_path, &project.skip_patterns)?;
-    Ok(tree)
-}
-
-#[tauri::command]
-pub fn create_file(project_id: String, parent_path: String, file_name: String) -> Result<TreeNode, String> {
-    let name = file_name.trim().to_string();
-    if name.is_empty() {
-        return Err("File name cannot be empty".to_string());
-    }
-
-    let parent = PathBuf::from(&parent_path);
-    if !parent.exists() {
-        return Err("Parent path does not exist".to_string());
-    }
-
-    let new_file = parent.join(&name);
-    if new_file.exists() {
-        return Err(format!("'{}' already exists", name));
-    }
-
-    fs::write(&new_file, "").map_err(|e| e.to_string())?;
-
-    // Return the full updated tree
-    let project_path = find_project_path(&project_id)?;
-    let meta = read_metadata();
-    let project = get_project_by_id(&meta, &project_id)
-        .ok_or("Project not found")?;
-    let tree = build_tree(&project_path, &project.skip_patterns)?;
-    Ok(tree)
-}
-
-#[tauri::command]
-pub fn delete_entry(project_id: String, entry_path: String) -> Result<TreeNode, String> {
-    let path = PathBuf::from(&entry_path);
-    if !path.exists() {
-        return Err("Entry does not exist".to_string());
-    }
-
-    if path.is_dir() {
-        fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
-    } else {
-        fs::remove_file(&path).map_err(|e| e.to_string())?;
-    }
-
-    // Return the full updated tree
-    let project_path = find_project_path(&project_id)?;
-    let meta = read_metadata();
-    let project = get_project_by_id(&meta, &project_id)
-        .ok_or("Project not found")?;
-    let tree = build_tree(&project_path, &project.skip_patterns)?;
-    Ok(tree)
-}
-
-#[tauri::command]
-pub fn rename_entry(project_id: String, old_path: String, new_name: String) -> Result<TreeNode, String> {
+pub fn rename_project(
+    undo: State<UndoState>,
+    project_id: String,
+    new_name: String,
+) -> Result<ProjectMeta, String> {
+    let mut meta = storage::read_metadata()?;
     let name = new_name.trim().to_string();
     if name.is_empty() {
-        return Err("Name cannot be empty".to_string());
+        return Err("Project name cannot be empty".to_string());
+    }
+    if meta.projects.iter().any(|p| p.id != project_id && p.name == name) {
+        return Err(format!("A project with the name '{}' already exists", name));
+    }
+    let project = meta
+        .projects
+        .iter_mut()
+        .find(|p| p.id == project_id)
+        .ok_or("Project not found")?;
+
+    // Imported projects point at the user's own folder, so only the display name changes
+    if !project.is_imported {
+        fsops::validate_name(&name)?;
+        let old_path = PathBuf::from(&project.path);
+        let new_path = old_path.with_file_name(&name);
+        if old_path.exists() {
+            fsops::move_path(&old_path, &new_path)?;
+        }
+        project.path = new_path.to_string_lossy().to_string();
+        // The recorded paths no longer exist
+        undo.clear(&project_id);
+    }
+    project.name = name;
+
+    let updated = project.clone();
+    storage::save_metadata(&meta)?;
+    Ok(updated)
+}
+
+#[tauri::command(async)]
+pub fn delete_project(undo: State<UndoState>, project_id: String) -> Result<(), String> {
+    let mut meta = storage::read_metadata()?;
+    let project = meta
+        .projects
+        .iter()
+        .find(|p| p.id == project_id)
+        .ok_or("Project not found")?;
+
+    // Imported projects point at the user's own folder, so never delete it from disk
+    let path = PathBuf::from(&project.path);
+    if !project.is_imported && path.exists() {
+        fsops::move_to_trash(&path)?;
     }
 
-    let old = PathBuf::from(&old_path);
-    if !old.exists() {
-        return Err("Entry does not exist".to_string());
-    }
+    meta.projects.retain(|p| p.id != project_id);
+    storage::save_metadata(&meta)?;
+    undo.clear(&project_id);
+    Ok(())
+}
 
-    let parent = old.parent().unwrap_or(Path::new("."));
-    let new_path = parent.join(&name);
+#[tauri::command]
+pub fn update_filters(
+    project_id: String,
+    skip_patterns: Vec<String>,
+    use_gitignore: bool,
+) -> Result<ProjectMeta, String> {
+    let mut meta = storage::read_metadata()?;
+    let project = meta
+        .projects
+        .iter_mut()
+        .find(|p| p.id == project_id)
+        .ok_or("Project not found")?;
+    project.skip_patterns = skip_patterns;
+    project.use_gitignore = use_gitignore;
+    let updated = project.clone();
+    storage::save_metadata(&meta)?;
+    Ok(updated)
+}
 
-    if new_path.exists() {
+// ─── Tree and previews ─────────────────────────────────────────────
+
+#[derive(Serialize)]
+pub struct ProjectView {
+    tree: TreeNode,
+    ascii: String,
+    flat: Vec<String>,
+    /// What the next undo would revert, if anything
+    undo_label: Option<String>,
+}
+
+fn view(undo: &UndoState, project_id: &str) -> Result<ProjectView, String> {
+    let tree = tree::build_tree(&storage::find_project(project_id)?)?;
+    Ok(ProjectView {
+        ascii: tree::ascii_tree(&tree),
+        flat: tree::flat_paths(&tree),
+        undo_label: undo.peek_label(project_id),
+        tree,
+    })
+}
+
+#[tauri::command(async)]
+pub fn get_project(undo: State<UndoState>, project_id: String) -> Result<ProjectView, String> {
+    view(&undo, &project_id)
+}
+
+#[tauri::command(async)]
+pub fn check_health(project_id: String) -> Result<Vec<Issue>, String> {
+    health::check(&storage::find_project(&project_id)?)
+}
+
+/// `app` is "vscode", "terminal" or "explorer".
+#[tauri::command(async)]
+pub fn open_project_in(project_id: String, app: String) -> Result<(), String> {
+    open_in::open(&app, Path::new(&storage::find_project(&project_id)?.path))
+}
+
+// ─── Editing ───────────────────────────────────────────────────────
+
+#[tauri::command(async)]
+pub fn create_entry(
+    undo: State<UndoState>,
+    project_id: String,
+    parent_path: String,
+    name: String,
+    is_dir: bool,
+) -> Result<ProjectView, String> {
+    let project = storage::find_project(&project_id)?;
+    let parent = PathBuf::from(&parent_path);
+    fsops::ensure_inside(Path::new(&project.path), &parent, true)?;
+
+    let name = fsops::validate_name(&name)?;
+    let path = parent.join(&name);
+    if path.exists() {
         return Err(format!("'{}' already exists", name));
     }
-
-    fs::rename(&old, &new_path).map_err(|e| e.to_string())?;
-
-    // Return the full updated tree
-    let project_path = find_project_path(&project_id)?;
-    let meta = read_metadata();
-    let project = get_project_by_id(&meta, &project_id)
-        .ok_or("Project not found")?;
-    let tree = build_tree(&project_path, &project.skip_patterns)?;
-    Ok(tree)
+    if is_dir {
+        fs::create_dir(&path).map_err(|e| e.to_string())?;
+    } else {
+        fs::write(&path, "").map_err(|e| e.to_string())?;
+    }
+    undo.push(&project_id, format!("create {}", name), UndoOp::Created(vec![path]));
+    view(&undo, &project_id)
 }
 
-// ─── Preview Commands ──────────────────────────────────────────────
+#[tauri::command(async)]
+pub fn delete_entry(
+    undo: State<UndoState>,
+    project_id: String,
+    entry_path: String,
+) -> Result<ProjectView, String> {
+    let project = storage::find_project(&project_id)?;
+    let path = PathBuf::from(&entry_path);
+    fsops::ensure_inside(Path::new(&project.path), &path, false)?;
+    fsops::move_to_trash(&path)?;
+    undo.push(&project_id, format!("delete {}", file_name(&path)), UndoOp::Deleted(path));
+    view(&undo, &project_id)
+}
+
+#[tauri::command(async)]
+pub fn rename_entry(
+    undo: State<UndoState>,
+    project_id: String,
+    old_path: String,
+    new_name: String,
+) -> Result<ProjectView, String> {
+    let project = storage::find_project(&project_id)?;
+    let from = PathBuf::from(&old_path);
+    fsops::ensure_inside(Path::new(&project.path), &from, false)?;
+    let to = from.with_file_name(fsops::validate_name(&new_name)?);
+    fsops::move_path(&from, &to)?;
+    undo.push(&project_id, format!("rename {}", file_name(&from)), UndoOp::Moved { from, to });
+    view(&undo, &project_id)
+}
+
+#[tauri::command(async)]
+pub fn move_entry(
+    undo: State<UndoState>,
+    project_id: String,
+    entry_path: String,
+    target_folder: String,
+) -> Result<ProjectView, String> {
+    let project = storage::find_project(&project_id)?;
+    let root = Path::new(&project.path);
+    let from = PathBuf::from(&entry_path);
+    let target = PathBuf::from(&target_folder);
+    fsops::ensure_inside(root, &from, false)?;
+    fsops::ensure_inside(root, &target, true)?;
+    if !target.is_dir() {
+        return Err("Items can only be moved into a folder".to_string());
+    }
+    if target.starts_with(&from) {
+        return Err("A folder cannot be moved into itself".to_string());
+    }
+    let to = target.join(from.file_name().unwrap_or_default());
+    if to != from {
+        fsops::move_path(&from, &to)?;
+        undo.push(&project_id, format!("move {}", file_name(&from)), UndoOp::Moved { from, to });
+    }
+    view(&undo, &project_id)
+}
+
+#[tauri::command(async)]
+pub fn undo_last(undo: State<UndoState>, project_id: String) -> Result<ProjectView, String> {
+    let entry = undo.pop(&project_id).ok_or("Nothing to undo")?;
+    fsops::undo(&entry.op).map_err(|e| format!("Could not undo {}: {}", entry.label, e))?;
+    view(&undo, &project_id)
+}
+
+#[derive(Serialize)]
+pub struct CreatedStructure {
+    created: usize,
+    skipped: usize,
+    view: ProjectView,
+}
+
+#[tauri::command(async)]
+pub fn create_structure(
+    undo: State<UndoState>,
+    project_id: String,
+    parent_path: String,
+    entries: Vec<StructureEntry>,
+) -> Result<CreatedStructure, String> {
+    let project = storage::find_project(&project_id)?;
+    let parent = PathBuf::from(&parent_path);
+    fsops::ensure_inside(Path::new(&project.path), &parent, true)?;
+    let result = fsops::create_structure(&parent, &entries)?;
+    if !result.roots.is_empty() {
+        undo.push(
+            &project_id,
+            format!("create {} items", result.count),
+            UndoOp::Created(result.roots),
+        );
+    }
+    Ok(CreatedStructure {
+        created: result.count,
+        skipped: result.skipped,
+        view: view(&undo, &project_id)?,
+    })
+}
+
+#[derive(Serialize)]
+pub struct CurrentFile {
+    /// None when the file does not exist yet
+    content: Option<String>,
+    /// Why this file cannot be applied
+    problem: Option<String>,
+}
+
+#[tauri::command(async)]
+pub fn read_for_apply(project_id: String, paths: Vec<String>) -> Result<Vec<CurrentFile>, String> {
+    let project = storage::find_project(&project_id)?;
+    let read = |relative: &String| -> Result<Option<String>, String> {
+        let path = fsops::resolve_file(Path::new(&project.path), relative)?;
+        if !path.exists() {
+            return Ok(None);
+        }
+        if fs::metadata(&path).map_err(|e| e.to_string())?.len() > MAX_EXPORT_FILE {
+            return Err("The current file is too large to compare.".to_string());
+        }
+        read_text(&path).map(Some).ok_or("The current file is not a text file.".to_string())
+    };
+    Ok(paths
+        .iter()
+        .map(|p| match read(p) {
+            Ok(content) => CurrentFile { content, problem: None },
+            Err(problem) => CurrentFile { content: None, problem: Some(problem) },
+        })
+        .collect())
+}
+
+#[tauri::command(async)]
+pub fn apply_files(
+    undo: State<UndoState>,
+    project_id: String,
+    files: Vec<FileChange>,
+) -> Result<ProjectView, String> {
+    let project = storage::find_project(&project_id)?;
+    let op = fsops::apply_files(Path::new(&project.path), &files)?;
+    let label = match files.as_slice() {
+        [file] => format!("AI changes to {}", file.path),
+        _ => format!("AI changes to {} files", files.len()),
+    };
+    undo.push(&project_id, label, op);
+    view(&undo, &project_id)
+}
+
+// ─── Templates ─────────────────────────────────────────────────────
 
 #[tauri::command]
-pub fn get_ascii_tree(project_id: String) -> Result<String, String> {
-    let project_path = find_project_path(&project_id)?;
-    let meta = read_metadata();
-    let project = get_project_by_id(&meta, &project_id)
-        .ok_or("Project not found")?;
-    let tree = build_tree(&project_path, &project.skip_patterns)?;
-    let ascii = generate_ascii_tree(&tree, "", true, true);
-    Ok(ascii)
+pub fn list_templates() -> Result<Vec<Template>, String> {
+    storage::read_templates()
+}
+
+#[tauri::command(async)]
+pub fn save_template(
+    project_id: String,
+    name: String,
+    include_contents: bool,
+) -> Result<Template, String> {
+    let project = storage::find_project(&project_id)?;
+    let mut entries = tree::relative_entries(&tree::build_tree(&project)?);
+    if include_contents {
+        for entry in entries.iter_mut().filter(|e| !e.is_dir) {
+            let path = Path::new(&project.path).join(&entry.path);
+            // Passwords and keys do not belong in a template
+            if health::is_secret_file(&file_name(&path)) {
+                continue;
+            }
+            if fs::metadata(&path).is_ok_and(|m| m.len() > 0 && m.len() <= MAX_TEMPLATE_FILE) {
+                entry.content = read_text(&path);
+            }
+        }
+    }
+    add_template(name, entries)
+}
+
+/// Saves a structure that is not a project, such as a GitHub repository.
+#[tauri::command(async)]
+pub fn add_template(name: String, entries: Vec<StructureEntry>) -> Result<Template, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("Template name cannot be empty".to_string());
+    }
+    if entries.is_empty() {
+        return Err("There are no files or folders to save".to_string());
+    }
+    let mut templates = storage::read_templates()?;
+    if templates.iter().any(|t| t.name == name) {
+        return Err(format!("A template with the name '{}' already exists", name));
+    }
+
+    let template = Template {
+        id: storage::generate_id(),
+        name,
+        created_at: storage::now_secs(),
+        entries,
+    };
+    templates.push(template.clone());
+    storage::save_templates(&templates)?;
+    Ok(template)
 }
 
 #[tauri::command]
-pub fn get_flat_paths(project_id: String) -> Result<Vec<String>, String> {
-    let project_path = find_project_path(&project_id)?;
-    let meta = read_metadata();
-    let project = get_project_by_id(&meta, &project_id)
-        .ok_or("Project not found")?;
-    let tree = build_tree(&project_path, &project.skip_patterns)?;
-    let paths = collect_flat_paths(&tree, "");
-    Ok(paths)
+pub fn delete_template(template_id: String) -> Result<(), String> {
+    let mut templates = storage::read_templates()?;
+    templates.retain(|t| t.id != template_id);
+    storage::save_templates(&templates)
 }
 
-// ─── Export as ZIP ─────────────────────────────────────────────────
+// ─── Exports ───────────────────────────────────────────────────────
 
-#[tauri::command]
+#[derive(Serialize)]
+pub struct FileContent {
+    path: String,
+    content: Option<String>,
+    /// Why the content is missing
+    skipped: Option<String>,
+}
+
+#[tauri::command(async)]
+pub fn read_files(project_id: String, paths: Vec<String>) -> Result<Vec<FileContent>, String> {
+    let project = storage::find_project(&project_id)?;
+    let root = Path::new(&project.path);
+    paths
+        .into_iter()
+        .map(|p| {
+            let path = PathBuf::from(&p);
+            fsops::ensure_inside(root, &path, false)?;
+            let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let (content, skipped) = if size > MAX_EXPORT_FILE {
+                (None, Some("too large".to_string()))
+            } else {
+                match read_text(&path) {
+                    Some(text) => (Some(text), None),
+                    None => (None, Some("not a text file".to_string())),
+                }
+            };
+            Ok(FileContent { path: p, content, skipped })
+        })
+        .collect()
+}
+
+#[tauri::command(async)]
+pub fn save_text_file(save_path: String, content: String) -> Result<(), String> {
+    fs::write(&save_path, content).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn save_binary_file(save_path: String, bytes: Vec<u8>) -> Result<(), String> {
+    fs::write(&save_path, bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
 pub fn export_as_zip(project_id: String, save_path: String) -> Result<String, String> {
-    let project_path = find_project_path(&project_id)?;
-    let meta = read_metadata();
-    let project = get_project_by_id(&meta, &project_id)
-        .ok_or("Project not found")?;
-
-    let output = PathBuf::from(&save_path);
-    if let Some(parent) = output.parent() {
-        if !parent.exists() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-    }
-
-    let file = fs::File::create(&output).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipWriter::new(file);
-let options = SimpleFileOptions::default()
-    .compression_method(zip::CompressionMethod::Deflated)
-    .compression_level(Some(6))
-    .unix_permissions(0o755);
-
-    let skip = &project.skip_patterns;
-    let base_name = project_path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "project".to_string());
-
-    for entry in WalkDir::new(&project_path).into_iter().filter_map(|e| e.ok()) {
-        let path = entry.path();
-        let relative = path
-            .strip_prefix(&project_path)
-            .map_err(|e| e.to_string())?;
-
-        if relative.as_os_str().is_empty() {
-            continue;
-        }
-
-        let rel_str = relative.to_string_lossy().to_string();
-        let first_component = rel_str
-            .split(['/', '\\'])
-            .next()
-            .unwrap_or("");
-
-        if should_skip(first_component, skip) {
-            continue;
-        }
-
-        // Use project name as root folder in the zip
-        let zip_path = format!("{}/{}", base_name, rel_str.replace('\\', "/"));
-
-        if path.is_dir() {
-zip.add_directory(
-    &zip_path,
-    SimpleFileOptions::default()
-        .unix_permissions(0o755),
-)
-            .map_err(|e| e.to_string())?;
-        } else {
-            zip.start_file(&zip_path, options.clone())
-                .map_err(|e| e.to_string())?;
-            let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
-            std::io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
-        }
-    }
-
-    zip.finish().map_err(|e| e.to_string())?;
-
+    let project = storage::find_project(&project_id)?;
+    // Same filters as the tree on screen, at every depth
+    let tree = tree::build_tree(&project)?;
+    write_zip(&tree, Path::new(&save_path))?;
     Ok(save_path)
+}
+
+pub fn write_zip(tree: &TreeNode, output: &Path) -> Result<(), String> {
+    let file = fs::File::create(output).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipWriter::new(file);
+    let folders = SimpleFileOptions::default().unix_permissions(0o755);
+    let files = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .unix_permissions(0o644);
+
+    for entry in tree::relative_entries(tree) {
+        let source = Path::new(&tree.path).join(&entry.path);
+        if source == output {
+            continue;
+        }
+        let name = format!("{}/{}", tree.name, entry.path);
+        if entry.is_dir {
+            zip.add_directory(name, folders).map_err(|e| e.to_string())?;
+        } else {
+            let mut input = fs::File::open(&source)
+                .map_err(|e| format!("Could not read {}: {}", entry.path, e))?;
+            zip.start_file(name, files).map_err(|e| e.to_string())?;
+            std::io::copy(&mut input, &mut zip).map_err(|e| e.to_string())?;
+        }
+    }
+    zip.finish().map_err(|e| e.to_string())?;
+    Ok(())
 }
