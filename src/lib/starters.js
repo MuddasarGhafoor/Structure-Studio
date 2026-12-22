@@ -1,123 +1,41 @@
-import { parseTree } from "./treeParser.js";
+// Each file in src/starters holds one starter: "# Name", then "=== path" followed
+// by the content of that file. A path that ends with "/" is an empty folder.
+const files = import.meta.glob("../starters/*.txt", { query: "?raw", import: "default", eager: true });
 
-// Folder structures only: the files are created empty.
-const STARTERS = {
-  "React + Vite": `
-public/
-src/
-  assets/
-  components/
-  hooks/
-  lib/
-  pages/
-  App.jsx
-  index.css
-  main.jsx
-.gitignore
-index.html
-package.json
-README.md
-vite.config.js`,
-  "Next.js (App Router)": `
-public/
-src/
-  app/
-    api/
-    globals.css
-    layout.tsx
-    page.tsx
-  components/
-    ui/
-  hooks/
-  lib/
-    utils.ts
-  types/
-.env.example
-.gitignore
-next.config.ts
-package.json
-README.md
-tsconfig.json`,
-  "Tauri + Vite": `
-public/
-src/
-  components/
-  lib/
-  main.js
-  style.css
-src-tauri/
-  capabilities/
-    default.json
-  icons/
-  src/
-    commands.rs
-    lib.rs
-    main.rs
-  build.rs
-  Cargo.toml
-  tauri.conf.json
-.gitignore
-index.html
-package.json
-README.md
-vite.config.js`,
-  "React Native": `
-android/
-ios/
-src/
-  assets/
-  components/
-  hooks/
-  navigation/
-  screens/
-  services/
-  App.tsx
-.gitignore
-app.json
-index.js
-package.json
-README.md
-tsconfig.json`,
-  "Node.js API": `
-src/
-  config/
-  controllers/
-  middleware/
-  models/
-  routes/
-  services/
-  utils/
-  app.js
-  server.js
-tests/
-.env.example
-.gitignore
-package.json
-README.md`,
-  "Python package": `
-docs/
-src/
-  my_package/
-    __init__.py
-    main.py
-tests/
-  test_main.py
-.gitignore
-pyproject.toml
-README.md`,
-  "Static website": `
-css/
-  style.css
-images/
-js/
-  main.js
-index.html
-README.md`,
-};
+export function parseStarter(id, text) {
+  const [title, ...sections] = text.replaceAll("\r\n", "\n").split(/^=== /m);
+  return {
+    id: `starter:${id}`,
+    name: title.replace(/^#\s*/, "").trim(),
+    builtIn: true,
+    entries: withFolders(
+      sections.map((section) => {
+        const end = section.indexOf("\n");
+        const path = section.slice(0, end).trim();
+        return path.endsWith("/")
+          ? { path: path.slice(0, -1), is_dir: true }
+          : { path, is_dir: false, content: section.slice(end + 1) };
+      })
+    ),
+  };
+}
 
-export const starters = Object.entries(STARTERS).map(([name, text]) => ({
-  id: `starter:${name}`,
-  name,
-  builtIn: true,
-  entries: parseTree(text).entries,
-}));
+/** Adds the folders above each file, which the starter files leave out. */
+function withFolders(entries) {
+  const all = new Map();
+  for (const entry of entries) {
+    const parts = entry.path.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const folder = parts.slice(0, i).join("/");
+      if (!all.has(folder)) all.set(folder, { path: folder, is_dir: true });
+    }
+    all.set(entry.path, entry);
+  }
+  return [...all.values()];
+}
+
+const ORDER = ["react-vite", "nextjs", "tauri-vite", "expo", "node-api", "python-package", "static-website"];
+
+export const starters = Object.entries(files)
+  .map(([path, text]) => parseStarter(path.split("/").pop().replace(".txt", ""), text))
+  .sort((a, b) => ORDER.indexOf(a.id.slice(8)) - ORDER.indexOf(b.id.slice(8)));

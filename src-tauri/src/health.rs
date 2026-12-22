@@ -1,6 +1,6 @@
+use crate::secrets;
 use crate::storage::ProjectMeta;
 use crate::tree::{build_tree, TreeNode};
-use regex::Regex;
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
@@ -38,32 +38,13 @@ pub fn is_secret_file(name: &str) -> bool {
         || [".pem", ".key", ".pfx", ".p12", ".jks", ".keystore"].iter().any(|s| name.ends_with(s))
 }
 
-fn secret_patterns() -> Vec<(&'static str, Regex)> {
-    [
-        ("a private key", r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----"),
-        ("an AWS access key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-        ("a GitHub token", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})"),
-        ("a Google API key", r"\bAIza[0-9A-Za-z_-]{35}"),
-        ("a Slack token", r"\bxox[abprs]-[0-9A-Za-z-]{20,}"),
-        ("a Stripe live key", r"\b[sr]k_live_[0-9A-Za-z]{20,}"),
-        ("an AI service key", r"\bsk-(?:ant-|proj-)[0-9A-Za-z_-]{20,}"),
-        (
-            "a database password",
-            r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^\s:/@]+:[^\s@/$<{]{4,}@",
-        ),
-    ]
-    .into_iter()
-    .map(|(name, pattern)| (name, Regex::new(pattern).expect("valid pattern")))
-    .collect()
-}
-
 /// Checks what git would include: entries hidden by .gitignore or the project's
 /// own filters are left out.
 pub fn check(project: &ProjectMeta) -> Result<Vec<Issue>, String> {
     let filtered = ProjectMeta { use_gitignore: true, ..project.clone() };
     let tree = build_tree(&filtered)?;
     let mut issues = Vec::new();
-    scan(&tree, &secret_patterns(), &mut issues);
+    scan(&tree, &mut issues);
 
     let root = Path::new(&project.path);
     let has_readme = fs::read_dir(root)
@@ -87,7 +68,7 @@ pub fn check(project: &ProjectMeta) -> Result<Vec<Issue>, String> {
     Ok(issues)
 }
 
-fn scan(folder: &TreeNode, patterns: &[(&str, Regex)], issues: &mut Vec<Issue>) {
+fn scan(folder: &TreeNode, issues: &mut Vec<Issue>) {
     for node in &folder.children {
         let mut report = |kind, detail: String| {
             issues.push(Issue { kind, path: Some(node.path.clone()), detail })
@@ -98,7 +79,7 @@ fn scan(folder: &TreeNode, patterns: &[(&str, Regex)], issues: &mut Vec<Issue>) 
             if empty {
                 report(IssueKind::EmptyFolder, "Git does not keep empty folders.".into());
             }
-            scan(node, patterns, issues);
+            scan(node, issues);
             continue;
         }
 
@@ -111,10 +92,13 @@ fn scan(folder: &TreeNode, patterns: &[(&str, Regex)], issues: &mut Vec<Issue>) 
             report(IssueKind::Secret, "Files like this usually hold passwords or keys.".into());
         } else if node.size <= MAX_SCANNED_FILE {
             let Ok(text) = fs::read_to_string(&node.path) else { continue };
-            for (name, pattern) in patterns {
-                if let Some(found) = pattern.find(&text) {
-                    let line = text[..found.start()].matches('\n').count() + 1;
-                    report(IssueKind::Secret, format!("Line {} looks like {}.", line, name));
+            let mut kinds = Vec::new();
+            for found in secrets::find(&node.name, &text) {
+                // One line for each kind is enough to find the file
+                if !kinds.contains(&found.kind) {
+                    kinds.push(found.kind);
+                    let line = text[..found.range.start].matches('\n').count() + 1;
+                    report(IssueKind::Secret, format!("Line {} looks like {}.", line, found.kind));
                 }
             }
         }

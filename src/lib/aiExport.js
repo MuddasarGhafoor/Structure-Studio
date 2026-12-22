@@ -48,16 +48,50 @@ const INSTRUCTION = `## How to answer
 
 When you add or change a file, write its path as a heading, such as "### src/main.js", and put the complete new file in one code block below it. Do not shorten the code or send patches.`;
 
-/** files: [{ path, content, skipped }] with paths relative to the project. */
-export function buildAiExport({ name, tree, files, instruction }) {
-  const parts = [`# ${name}`];
-  if (tree) parts.push(`## Project structure\n\n${codeBlock(tree, "")}`);
-  const readable = files.filter((f) => f.content !== null);
-  if (readable.length) parts.push("## Files");
-  for (const file of readable) {
+const HIDDEN_NOTE = "Values such as HIDDEN_SECRET_1 stand for keys and passwords. Keep them exactly as they are.";
+
+/** Room for the title and the headings of a part, in characters. */
+const PART_OVERHEAD = 300;
+
+/**
+ * Builds the text for the AI, in several parts when it is longer than `maxTokens`.
+ * A file is never cut, so one that is larger than the limit gets a part of its own.
+ * files: [{ path, content, skipped, hidden }] with paths relative to the project.
+ * @returns {{ text: string, files: string[] }[]}
+ */
+export function buildAiExport({ name, tree, files, instruction, maxTokens = 0 }) {
+  const blocks = [];
+  if (tree) blocks.push({ text: `## Project structure\n\n${codeBlock(tree, "")}` });
+  for (const file of files.filter((f) => f.content !== null)) {
     const ext = extension(file.path.split("/").pop());
-    parts.push(`### ${file.path}\n\n${codeBlock(file.content, LANGUAGES[ext] || ext)}`);
+    blocks.push({ path: file.path, text: `### ${file.path}\n\n${codeBlock(file.content, LANGUAGES[ext] || ext)}` });
   }
-  if (instruction) parts.push(INSTRUCTION);
-  return `${parts.join("\n\n")}\n`;
+  const notes = [files.some((f) => f.hidden) && HIDDEN_NOTE, instruction && INSTRUCTION].filter(Boolean);
+  if (notes.length) blocks.push({ text: notes.join("\n\n") });
+
+  const limit = maxTokens ? maxTokens * 4 - PART_OVERHEAD : Infinity;
+  const groups = [[]];
+  let size = 0;
+  for (const block of blocks) {
+    if (size && size + block.text.length > limit) {
+      groups.push([]);
+      size = 0;
+    }
+    groups.at(-1).push(block);
+    size += block.text.length + 2;
+  }
+
+  return groups.map((group, i) => {
+    const many = groups.length > 1;
+    const sections = [many ? `# ${name} (part ${i + 1} of ${groups.length})` : `# ${name}`];
+    if (many && i < groups.length - 1) {
+      sections.push(`This project comes in ${groups.length} parts. Answer only "OK" until you have part ${groups.length}.`);
+    }
+    const firstFile = group.findIndex((b) => b.path);
+    group.forEach((block, n) => {
+      if (n === firstFile) sections.push("## Files");
+      sections.push(block.text);
+    });
+    return { text: `${sections.join("\n\n")}\n`, files: group.filter((b) => b.path).map((b) => b.path) };
+  });
 }

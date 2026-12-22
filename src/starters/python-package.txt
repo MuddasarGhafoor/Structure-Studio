@@ -1,0 +1,70 @@
+# Python package
+=== docs/
+=== src/__PROJECT_SNAKE__/__init__.py
+from .main import greet
+
+__all__ = ["greet"]
+=== src/__PROJECT_SNAKE__/__main__.py
+from .main import main
+
+main()
+=== src/__PROJECT_SNAKE__/main.py
+def greet(name: str) -> str:
+    return f"Hello, {name}!"
+
+
+def main() -> None:
+    print(greet("world"))
+=== tests/test_main.py
+import unittest
+
+from __PROJECT_SNAKE__ import greet
+
+
+class GreetTest(unittest.TestCase):
+    def test_greets_by_name(self):
+        self.assertEqual(greet("Sam"), "Hello, Sam!")
+
+
+if __name__ == "__main__":
+    unittest.main()
+=== .gitignore
+.venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+
+.env
+.env.*
+!.env.example
+
+.DS_Store
+Thumbs.db
+=== pyproject.toml
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "__PROJECT_NAME__"
+version = "0.1.0"
+description = "A short description"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.scripts]
+__PROJECT_NAME__ = "__PROJECT_SNAKE__.main:main"
+=== README.md
+# __PROJECT_TITLE__
+
+A Python package.
+
+```
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e .
+python -m __PROJECT_SNAKE__
+```
+
+On macOS and Linux, activate with `source .venv/bin/activate`. Run the tests with `python -m unittest discover tests`.

@@ -1,0 +1,61 @@
+# Static website
+=== css/style.css
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+nav a {
+  margin-right: 16px;
+}
+=== images/
+=== js/main.js
+document.querySelector("#year").textContent = new Date().getFullYear();
+=== about.html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>About | __PROJECT_TITLE__</title>
+    <link rel="stylesheet" href="css/style.css" />
+    <script src="js/main.js" defer></script>
+  </head>
+  <body>
+    <nav><a href="index.html">Home</a><a href="about.html">About</a></nav>
+    <main>
+      <h1>About</h1>
+      <p>Write something about __PROJECT_TITLE__ here.</p>
+    </main>
+    <footer>&copy; <span id="year"></span> __PROJECT_TITLE__</footer>
+  </body>
+</html>
+=== index.html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>__PROJECT_TITLE__</title>
+    <link rel="stylesheet" href="css/style.css" />
+    <script src="js/main.js" defer></script>
+  </head>
+  <body>
+    <nav><a href="index.html">Home</a><a href="about.html">About</a></nav>
+    <main>
+      <h1>__PROJECT_TITLE__</h1>
+      <p>Edit index.html to get started.</p>
+    </main>
+    <footer>&copy; <span id="year"></span> __PROJECT_TITLE__</footer>
+  </body>
+</html>
+=== README.md
+# __PROJECT_TITLE__
+
+A website without a build step. Open index.html in a browser.

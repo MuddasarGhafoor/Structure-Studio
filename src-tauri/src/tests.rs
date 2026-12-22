@@ -4,7 +4,7 @@ use crate::fsops::{
 };
 use crate::storage::{generate_id, ProjectMeta, StructureEntry};
 use crate::health::{self, IssueKind};
-use crate::{commands, tree};
+use crate::{commands, git, secrets, tree, watch};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -39,6 +39,7 @@ fn project(root: &Path, skip: &[&str], use_gitignore: bool) -> ProjectMeta {
         skip_patterns: skip.iter().map(|s| s.to_string()).collect(),
         use_gitignore,
         created_at: "0".into(),
+        selections: Vec::new(),
     }
 }
 
@@ -306,4 +307,118 @@ fn deleted_items_can_be_restored() {
     assert!(!folder.exists());
     undo(&UndoOp::Deleted(folder)).unwrap();
     assert_eq!(fs::read_to_string(&file).unwrap(), "important");
+}
+
+#[test]
+fn secrets_are_hidden_and_put_back() {
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    let code = format!(
+        "const token = \"{key}\";\nconst again = '{key}';\nconst db = \"postgres://me:hunter22@host/db\";\nconst password = \"Sup3rSecret\";\nconst tokenName = \"access_token\";\n"
+    );
+    let (hidden, count) = secrets::hide("config.js", &code);
+    assert_eq!(count, 3);
+    assert_eq!(
+        hidden,
+        "const token = \"HIDDEN_SECRET_1\";\nconst again = 'HIDDEN_SECRET_1';\nconst db = \"postgres://me:HIDDEN_SECRET_2@host/db\";\nconst password = \"HIDDEN_SECRET_3\";\nconst tokenName = \"access_token\";\n"
+    );
+    assert_eq!(secrets::restore("config.js", &code, &hidden), (code.clone(), 0));
+
+    // An AI reply that adds a line and one placeholder that never existed
+    let reply = format!("// new\n{hidden}HIDDEN_SECRET_9");
+    let (restored, unknown) = secrets::restore("config.js", &code, &reply);
+    assert_eq!((restored, unknown), (format!("// new\n{code}HIDDEN_SECRET_9"), 1));
+    assert_eq!(secrets::restore("new.js", "", "HIDDEN_SECRET_1").1, 1);
+}
+
+#[test]
+fn whole_private_files_are_hidden() {
+    let env = "# Database\nDB_USER=me\r\nexport DB_PASS=\"a b\"\nEMPTY=\nURL=https://x.test/?a=1\n";
+    let (hidden, count) = secrets::hide(".env", env);
+    assert_eq!(count, 3);
+    assert_eq!(
+        hidden,
+        "# Database\nDB_USER=HIDDEN_SECRET_1\r\nexport DB_PASS=\"HIDDEN_SECRET_2\"\nEMPTY=\nURL=HIDDEN_SECRET_3\n"
+    );
+    assert_eq!(secrets::restore(".env", env, &hidden).0, env);
+    // The same text in an ordinary file holds no secrets
+    assert_eq!(secrets::hide("notes.txt", env).1, 0);
+
+    let yaml = "db:\n  password: Hunter22x\n  token: ${TOKEN_1}\r\n  api_key: abcd12345\r\n";
+    assert_eq!(
+        secrets::hide("config.yml", yaml).0,
+        "db:\n  password: HIDDEN_SECRET_1\n  token: ${TOKEN_1}\r\n  api_key: HIDDEN_SECRET_2\r\n"
+    );
+
+    let pem = "x\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\nabc\n-----END RSA PRIVATE KEY-----\ny\n";
+    assert_eq!(secrets::hide("key.pem", pem).0, "x\nHIDDEN_SECRET_1\ny\n");
+}
+
+#[test]
+fn changed_files_come_from_git() {
+    let dir = TempDir::new("git");
+    dir.file(".gitignore", "*.log\n");
+    let same = dir.file("app/same.js", "1");
+    dir.file("app/edited.js", "1");
+    let gone = dir.file("app/gone.js", "1");
+    dir.file("outside.js", "1");
+    let app = dir.0.join("app");
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&dir.0)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    assert_eq!(git::changed_files(&app).unwrap(), ["edited.js", "gone.js", "same.js"]);
+    git(&["add", "-A"]);
+    assert_eq!(git::changed_files(&app).unwrap(), ["edited.js", "gone.js", "same.js"]);
+    git(&["commit", "-qm", "first"]);
+    assert!(git::changed_files(&app).unwrap().is_empty());
+
+    dir.file("app/edited.js", "2");
+    dir.file("app/ui/né w.js", "1");
+    dir.file("app/debug.log", "1");
+    dir.file("outside.js", "2");
+    fs::remove_file(gone).unwrap();
+    assert!(same.exists());
+    // Paths are relative to the project, which can be a folder inside the repository
+    assert_eq!(git::changed_files(&app).unwrap(), ["edited.js", "ui/né w.js"]);
+}
+
+#[test]
+fn visible_changes_are_reported_once() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let dir = TempDir::new("watch");
+    dir.file("app/.gitignore", "build/\n");
+    dir.file("app/build/a.js", "");
+    dir.file("app/node_modules/a.js", "");
+    dir.file("app/.git/index", "");
+    dir.file("app/src/a.js", "");
+    let app = dir.0.join("app");
+    let (sender, receiver) = channel();
+    let watcher = watch::start(&project(&app, &["node_modules"], true), move || sender.send(()).unwrap()).unwrap();
+    let wait = |ms| receiver.recv_timeout(Duration::from_millis(ms)).is_ok();
+    // Events from before the start can still arrive
+    while wait(800) {}
+
+    dir.file("app/build/b.js", "1");
+    dir.file("app/node_modules/x/b.js", "1");
+    dir.file("app/.git/index", "1");
+    assert!(!wait(1200), "hidden files");
+    for i in 0..20 {
+        dir.file(&format!("app/src/new/{i}.js"), "1");
+    }
+    assert!(wait(3000));
+    assert!(!wait(1200), "reported twice");
+    fs::remove_file(app.join("src/a.js")).unwrap();
+    assert!(wait(3000));
+
+    // Watching does not stop the folder from being renamed or deleted
+    fs::rename(&app, dir.0.join("renamed")).unwrap();
+    move_to_trash(&dir.0.join("renamed")).unwrap();
+    drop(watcher);
 }

@@ -58,6 +58,27 @@ impl Filter {
     }
 }
 
+/// A quick version of the filter for single paths. It knows the project's own patterns
+/// and the top .gitignore, which is where folders with many changes are listed.
+pub struct Rules(Vec<Gitignore>);
+
+impl Rules {
+    pub fn new(project: &ProjectMeta) -> Self {
+        let root = Path::new(&project.path);
+        let mut rules = vec![Filter::new(root, &project.skip_patterns, false).skip];
+        if project.use_gitignore {
+            rules.push(Gitignore::new(root.join(".gitignore")).0);
+        }
+        Rules(rules)
+    }
+
+    /// `relative` is a path inside the project.
+    pub fn hide(&self, relative: &Path, is_dir: bool) -> bool {
+        relative.components().any(|part| part.as_os_str() == ".git")
+            || self.0.iter().any(|r| r.matched_path_or_any_parents(relative, is_dir).is_ignore())
+    }
+}
+
 fn read_children(dir: &Path, filter: &mut Filter) -> Result<Vec<TreeNode>, String> {
     let mut entries: Vec<(bool, String, fs::DirEntry)> = fs::read_dir(dir)
         .map_err(|e| e.to_string())?

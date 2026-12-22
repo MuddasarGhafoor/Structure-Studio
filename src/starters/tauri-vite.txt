@@ -1,0 +1,172 @@
+# Tauri + Vite
+=== src/components/
+=== src/lib/
+=== src/main.js
+import { invoke } from "@tauri-apps/api/core";
+
+const form = document.querySelector("form");
+const message = document.querySelector("#message");
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  message.textContent = await invoke("greet", { name: form.elements.name.value });
+});
+=== src/style.css
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+main {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 48px 24px;
+}
+=== src-tauri/capabilities/default.json
+{
+  "identifier": "default",
+  "description": "Permissions of the main window",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
+=== src-tauri/src/commands.rs
+#[tauri::command]
+pub fn greet(name: &str) -> String {
+    format!("Hello, {name}!")
+}
+=== src-tauri/src/lib.rs
+mod commands;
+
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![commands::greet])
+        .run(tauri::generate_context!())
+        .expect("could not start the app");
+}
+=== src-tauri/src/main.rs
+// Hides the extra console window on Windows
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+fn main() {
+    __PROJECT_SNAKE___lib::run()
+}
+=== src-tauri/build.rs
+fn main() {
+    tauri_build::build()
+}
+=== src-tauri/Cargo.toml
+[package]
+name = "__PROJECT_SNAKE__"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "__PROJECT_SNAKE___lib"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = "2"
+=== src-tauri/tauri.conf.json
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "__PROJECT_TITLE__",
+  "version": "0.1.0",
+  "identifier": "com.example.__PROJECT_NAME__",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{ "title": "__PROJECT_TITLE__", "width": 900, "height": 640 }]
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.icns", "icons/icon.ico"]
+  }
+}
+=== .gitignore
+node_modules/
+dist/
+
+.env
+.env.*
+!.env.example
+
+*.log
+.DS_Store
+Thumbs.db
+src-tauri/target/
+src-tauri/gen/
+=== app-icon.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="224" fill="#2563eb" />
+  <circle cx="512" cy="512" r="224" fill="#ffffff" />
+</svg>
+=== index.html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>__PROJECT_TITLE__</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <script type="module" src="/src/main.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>__PROJECT_TITLE__</h1>
+      <form>
+        <input name="name" placeholder="Your name" />
+        <button>Greet</button>
+      </form>
+      <p id="message"></p>
+    </main>
+  </body>
+</html>
+=== package.json
+{
+  "name": "__PROJECT_NAME__",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "icons": "tauri icon app-icon.svg",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.11.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.11.0",
+    "vite": "^8.4.5"
+  }
+}
+=== README.md
+# __PROJECT_TITLE__
+
+A desktop app built with Tauri and Vite. It needs [Rust](https://rustup.rs).
+
+```
+npm install
+npm run icons
+npm run tauri dev
+```
+
+`npm run icons` makes the app icons from app-icon.svg. Run it once, and again when you change that file.
+=== vite.config.js
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  clearScreen: false,
+  server: {
+    port: 1420,
+    strictPort: true,
+    watch: { ignored: ["**/src-tauri/**"] },
+  },
+});

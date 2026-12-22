@@ -1,0 +1,91 @@
+# React Native (Expo)
+=== assets/
+=== src/components/Counter.js
+import { useState } from "react";
+import { Button, Text, View } from "react-native";
+
+export default function Counter() {
+  const [count, setCount] = useState(0);
+  return (
+    <View>
+      <Text>Pressed {count} times</Text>
+      <Button title="Press me" onPress={() => setCount(count + 1)} />
+    </View>
+  );
+}
+=== src/hooks/
+=== src/screens/HomeScreen.js
+import { StyleSheet, Text, View } from "react-native";
+import Counter from "../components/Counter";
+
+export default function HomeScreen() {
+  return (
+    <View style={styles.container}>
+      <Text style={styles.title}>__PROJECT_TITLE__</Text>
+      <Counter />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, alignItems: "center", justifyContent: "center", gap: 16 },
+  title: { fontSize: 24, fontWeight: "600" },
+});
+=== src/services/
+=== .gitignore
+node_modules/
+dist/
+
+.env
+.env.*
+!.env.example
+
+*.log
+.DS_Store
+Thumbs.db
+.expo/
+/android/
+/ios/
+=== App.js
+import HomeScreen from "./src/screens/HomeScreen";
+
+export default function App() {
+  return <HomeScreen />;
+}
+=== app.json
+{
+  "expo": {
+    "name": "__PROJECT_TITLE__",
+    "slug": "__PROJECT_NAME__",
+    "version": "0.1.0",
+    "orientation": "portrait"
+  }
+}
+=== package.json
+{
+  "name": "__PROJECT_NAME__",
+  "private": true,
+  "version": "0.1.0",
+  "main": "node_modules/expo/AppEntry.js",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios"
+  },
+  "dependencies": {
+    "expo": "~58.1.5",
+    "react": "19.3.0",
+    "react-native": "0.88.2"
+  }
+}
+=== README.md
+# __PROJECT_TITLE__
+
+A phone app built with React Native and Expo.
+
+```
+npm install
+npm start
+```
+
+Then scan the QR code with the Expo Go app on your phone.

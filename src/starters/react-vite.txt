@@ -1,0 +1,116 @@
+# React + Vite
+=== public/
+=== src/assets/
+=== src/components/Counter.jsx
+import { useState } from "react";
+
+export default function Counter() {
+  const [count, setCount] = useState(0);
+  return <button onClick={() => setCount(count + 1)}>Clicked {count} times</button>;
+}
+=== src/hooks/
+=== src/lib/
+=== src/pages/Home.jsx
+import Counter from "../components/Counter.jsx";
+
+export default function Home() {
+  return (
+    <main>
+      <h1>__PROJECT_TITLE__</h1>
+      <p>Edit src/pages/Home.jsx to get started.</p>
+      <Counter />
+    </main>
+  );
+}
+=== src/App.jsx
+import Home from "./pages/Home.jsx";
+
+export default function App() {
+  return <Home />;
+}
+=== src/index.css
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 64px 24px;
+}
+=== src/main.jsx
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import App from "./App.jsx";
+import "./index.css";
+
+createRoot(document.getElementById("root")).render(
+  <StrictMode>
+    <App />
+  </StrictMode>
+);
+=== .gitignore
+node_modules/
+dist/
+
+.env
+.env.*
+!.env.example
+
+*.log
+.DS_Store
+Thumbs.db
+=== index.html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>__PROJECT_TITLE__</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
+=== package.json
+{
+  "name": "__PROJECT_NAME__",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.4.0",
+    "vite": "^8.4.5"
+  }
+}
+=== README.md
+# __PROJECT_TITLE__
+
+A React app built with Vite.
+
+```
+npm install
+npm run dev
+```
+=== vite.config.js
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [react()],
+});

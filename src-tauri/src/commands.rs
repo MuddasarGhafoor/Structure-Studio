@@ -1,18 +1,22 @@
 use crate::fsops::{self, FileChange, UndoOp, UndoState};
 use crate::health::{self, Issue};
-use crate::storage::{self, ProjectMeta, StructureEntry, Template};
-use crate::open_in;
+use crate::storage::{self, ProjectMeta, Selection, StructureEntry, Template};
+use crate::{git, open_in, secrets};
 use crate::tree::{self, TreeNode};
-use serde::Serialize;
+use crate::watch::{self, WatchState};
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 use zip::write::SimpleFileOptions;
 
 /// Files above this size are left out of the AI export
 const MAX_EXPORT_FILE: u64 = 512 * 1024;
 /// Files above this size are saved in templates without their contents
 const MAX_TEMPLATE_FILE: u64 = 100 * 1024;
+
+/// Folders that tools create. New projects hide them.
+const GENERATED: [&str; 7] = [".git", "node_modules", ".next", ".expo", ".venv", "__pycache__", "target"];
 
 fn file_name(path: &Path) -> String {
     path.file_name()
@@ -68,9 +72,10 @@ pub fn create_project(project_name: String, location: Option<String>) -> Result<
         name,
         path: path.to_string_lossy().to_string(),
         is_imported: false,
-        skip_patterns: vec![],
+        skip_patterns: GENERATED.map(String::from).to_vec(),
         use_gitignore: false,
         created_at: storage::now_secs(),
+        selections: Vec::new(),
     };
     meta.projects.push(project.clone());
     storage::save_metadata(&meta)?;
@@ -107,6 +112,7 @@ pub fn import_project(
         skip_patterns,
         use_gitignore,
         created_at: storage::now_secs(),
+        selections: Vec::new(),
     };
     meta.projects.push(project.clone());
     storage::save_metadata(&meta)?;
@@ -192,6 +198,21 @@ pub fn update_filters(
     Ok(updated)
 }
 
+/// Replaces the project's saved selections for the AI export.
+#[tauri::command]
+pub fn save_selections(project_id: String, selections: Vec<Selection>) -> Result<ProjectMeta, String> {
+    let mut meta = storage::read_metadata()?;
+    let project = meta
+        .projects
+        .iter_mut()
+        .find(|p| p.id == project_id)
+        .ok_or("Project not found")?;
+    project.selections = selections;
+    let updated = project.clone();
+    storage::save_metadata(&meta)?;
+    Ok(updated)
+}
+
 // ─── Tree and previews ─────────────────────────────────────────────
 
 #[derive(Serialize)]
@@ -216,6 +237,19 @@ fn view(undo: &UndoState, project_id: &str) -> Result<ProjectView, String> {
 #[tauri::command(async)]
 pub fn get_project(undo: State<UndoState>, project_id: String) -> Result<ProjectView, String> {
     view(&undo, &project_id)
+}
+
+/// Sends "project-changed" with the project's id when something in its folder changes.
+/// Only one project is watched at a time.
+#[tauri::command(async)]
+pub fn watch_project(app: AppHandle, watching: State<WatchState>, project_id: String) -> Result<(), String> {
+    watching.set(None);
+    let project = storage::find_project(&project_id)?;
+    let watcher = watch::start(&project, move || {
+        let _ = app.emit("project-changed", &project_id);
+    })?;
+    watching.set(Some(watcher));
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -383,6 +417,33 @@ pub fn read_for_apply(project_id: String, paths: Vec<String>) -> Result<Vec<Curr
         .collect())
 }
 
+#[derive(Deserialize)]
+pub struct HiddenFile {
+    path: String,
+    content: String,
+    current: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct RestoredFile {
+    content: String,
+    /// Placeholders that no secret in the current file belongs to
+    unknown: usize,
+}
+
+/// Puts back the keys and passwords that the AI export replaced.
+#[tauri::command(async)]
+pub fn restore_secrets(files: Vec<HiddenFile>) -> Vec<RestoredFile> {
+    files
+        .into_iter()
+        .map(|f| {
+            let name = file_name(Path::new(&f.path));
+            let (content, unknown) = secrets::restore(&name, f.current.as_deref().unwrap_or(""), &f.content);
+            RestoredFile { content, unknown }
+        })
+        .collect()
+}
+
 #[tauri::command(async)]
 pub fn apply_files(
     undo: State<UndoState>,
@@ -406,12 +467,9 @@ pub fn list_templates() -> Result<Vec<Template>, String> {
     storage::read_templates()
 }
 
+/// What a template made from this project would hold.
 #[tauri::command(async)]
-pub fn save_template(
-    project_id: String,
-    name: String,
-    include_contents: bool,
-) -> Result<Template, String> {
+pub fn template_entries(project_id: String, include_contents: bool) -> Result<Vec<StructureEntry>, String> {
     let project = storage::find_project(&project_id)?;
     let mut entries = tree::relative_entries(&tree::build_tree(&project)?);
     if include_contents {
@@ -426,10 +484,9 @@ pub fn save_template(
             }
         }
     }
-    add_template(name, entries)
+    Ok(entries)
 }
 
-/// Saves a structure that is not a project, such as a GitHub repository.
 #[tauri::command(async)]
 pub fn add_template(name: String, entries: Vec<StructureEntry>) -> Result<Template, String> {
     let name = name.trim().to_string();
@@ -470,10 +527,22 @@ pub struct FileContent {
     content: Option<String>,
     /// Why the content is missing
     skipped: Option<String>,
+    /// How many keys and passwords were replaced
+    hidden: usize,
+}
+
+/// Files changed since the last commit, or None for a project without git.
+#[tauri::command(async)]
+pub fn changed_files(project_id: String) -> Result<Option<Vec<String>>, String> {
+    Ok(git::changed_files(Path::new(&storage::find_project(&project_id)?.path)))
 }
 
 #[tauri::command(async)]
-pub fn read_files(project_id: String, paths: Vec<String>) -> Result<Vec<FileContent>, String> {
+pub fn read_files(
+    project_id: String,
+    paths: Vec<String>,
+    hide_secrets: bool,
+) -> Result<Vec<FileContent>, String> {
     let project = storage::find_project(&project_id)?;
     let root = Path::new(&project.path);
     paths
@@ -490,7 +559,14 @@ pub fn read_files(project_id: String, paths: Vec<String>) -> Result<Vec<FileCont
                     None => (None, Some("not a text file".to_string())),
                 }
             };
-            Ok(FileContent { path: p, content, skipped })
+            let (content, hidden) = match content {
+                Some(text) if hide_secrets => {
+                    let (text, hidden) = secrets::hide(&file_name(&path), &text);
+                    (Some(text), hidden)
+                }
+                content => (content, 0),
+            };
+            Ok(FileContent { path: p, content, skipped, hidden })
         })
         .collect()
 }
@@ -498,6 +574,25 @@ pub fn read_files(project_id: String, paths: Vec<String>) -> Result<Vec<FileCont
 #[tauri::command(async)]
 pub fn save_text_file(save_path: String, content: String) -> Result<(), String> {
     fs::write(&save_path, content).map_err(|e| e.to_string())
+}
+
+/// Saves "notes.md" as "notes-part-1.md", "notes-part-2.md" and so on.
+#[tauri::command(async)]
+pub fn save_parts(save_path: String, parts: Vec<String>) -> Result<(), String> {
+    let path = PathBuf::from(&save_path);
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let targets: Vec<PathBuf> = (1..=parts.len())
+        .map(|n| path.with_file_name(format!("{stem}-part-{n}{extension}")))
+        .collect();
+    // The save window only asked about the name without a number
+    if let Some(taken) = targets.iter().find(|t| t.exists()) {
+        return Err(format!("{} already exists. Choose another name.", file_name(taken)));
+    }
+    for (target, part) in targets.iter().zip(parts) {
+        fs::write(target, part).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]

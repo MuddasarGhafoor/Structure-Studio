@@ -13,6 +13,16 @@ pub struct ProjectMeta {
     #[serde(default)]
     pub use_gitignore: bool,
     pub created_at: String,
+    #[serde(default)]
+    pub selections: Vec<Selection>,
+}
+
+/// A named set of files for the AI export. Paths are relative to the project, and
+/// one that ends with "/" stands for everything inside that folder.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Selection {
+    pub name: String,
+    pub paths: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]

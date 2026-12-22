@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
@@ -7,12 +8,13 @@ import { compareFile, parseReply } from "./lib/aiReply.js";
 import { buildAiExport, estimateTokens, formatTokens } from "./lib/aiExport.js";
 import { starters } from "./lib/starters.js";
 import { svgToPng } from "./lib/treeImage.js";
-import { showAiExport } from "./ui/aiExportModal.js";
+import { LAST_EXPORT, showAiExport } from "./ui/aiExportModal.js";
 import { showPasteReply, showReview } from "./ui/applyModal.js";
 import { plural, toast } from "./ui/dom.js";
 import { showFilters, showImport } from "./ui/filters.js";
 import { fixFor, showHealth } from "./ui/healthModal.js";
 import { showTreeImage } from "./ui/imageModal.js";
+import { showParts } from "./ui/partsModal.js";
 import { isModalOpen, showPrompt } from "./ui/modal.js";
 import { openPalette } from "./ui/palette.js";
 import { showNewProject, showPasteTree, showSaveTemplate } from "./ui/structureModals.js";
@@ -99,7 +101,41 @@ function selectProject(id) {
   state.expanded.clear();
   $("search").value = "";
   render();
+  watchProject();
   return edit("get_project", {});
+}
+
+/** Without it, the list still refreshes when the window gets the focus. */
+const watchProject = () =>
+  invoke("watch_project", { projectId: state.projectId }).catch((e) => console.warn("Not watching the folder:", e));
+
+let refreshing = false;
+let refreshAgain = false;
+
+/** Shows changes that other apps made in the open project. */
+async function refresh() {
+  if (!state.view) return;
+  if (refreshing) {
+    refreshAgain = true;
+    return;
+  }
+  // Drawing the list again would end a drag
+  if (document.body.classList.contains("dragging")) {
+    setTimeout(refresh, 500);
+    return;
+  }
+  refreshing = true;
+  const { projectId, view: before } = state;
+  const view = await attempt(() => invoke("get_project", { projectId }));
+  refreshing = false;
+  if (view && state.view === before && JSON.stringify(view) !== JSON.stringify(before)) {
+    state.view = view;
+    render();
+  }
+  if (refreshAgain) {
+    refreshAgain = false;
+    refresh();
+  }
 }
 
 /** Keeps folders open after they, or a folder above them, were renamed or moved. */
@@ -219,14 +255,18 @@ async function changeFilters() {
     const updated = await invoke("update_filters", { projectId: project.id, ...filters });
     state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
     await edit("get_project", {});
+    watchProject();
   });
 }
 
 async function saveTemplate() {
-  const options = await showSaveTemplate(currentProject().name);
-  if (!options) return;
+  const { id, name } = currentProject();
+  const chosen = await showSaveTemplate(name, (includeContents) =>
+    attempt(() => invoke("template_entries", { projectId: id, includeContents }))
+  );
+  if (!chosen) return;
   await attempt(async () => {
-    const template = await invoke("save_template", { projectId: state.projectId, ...options });
+    const template = await invoke("add_template", chosen);
     toast(`Saved the template ${template.name}`, "success");
   });
 }
@@ -335,6 +375,16 @@ async function applyAiReply() {
     }
     note = left.length ? `Left out ${left.join(" and ")}.` : "";
     const current = await invoke("read_for_apply", { projectId: project.id, paths: found.map((f) => f.path) });
+    // Keys that the export replaced come from the current file again
+    const hidden = found.map((file, i) => ({ ...file, current: current[i].content })).filter((f) => f.content.includes("HIDDEN_SECRET_"));
+    const restored = hidden.length ? await invoke("restore_secrets", { files: hidden.map(({ path, content, current }) => ({ path, content, current })) }) : [];
+    hidden.forEach((file, i) => {
+      const target = found.find((f) => f.path === file.path);
+      target.content = restored[i].content.replaceAll("\r\n", "\n");
+      if (restored[i].unknown) {
+        target.warnings.push("Has a hidden key or password that this file did not have before. Fill it in yourself.");
+      }
+    });
     return found.map((file, i) =>
       current[i].problem
         ? { ...file, status: "blocked", reason: current[i].problem }
@@ -458,14 +508,29 @@ async function exportZip() {
 async function exportForAi() {
   const project = currentProject();
   const { tree, ascii } = state.view;
-  const choice = await showAiExport(tree);
+  const saveSelections = (selections) =>
+    attempt(async () => {
+      const updated = await invoke("save_selections", { projectId: project.id, selections });
+      state.projects = state.projects.map((p) => (p.id === updated.id ? updated : p));
+      return true;
+    });
+  const choice = await showAiExport(tree, {
+    changed: attempt(() => invoke("changed_files", { projectId: project.id })),
+    selections: project.selections,
+    saveSelections,
+    maxTokens: Number(localStorage.getItem("maxTokens")) || 0,
+  });
   if (!choice) return;
+  localStorage.setItem("maxTokens", choice.maxTokens);
   await attempt(async () => {
-    const files = await invoke("read_files", { projectId: project.id, paths: choice.paths });
-    const text = buildAiExport({
+    const files = await invoke("read_files", {
+      projectId: project.id, paths: choice.paths, hideSecrets: choice.hideSecrets,
+    });
+    const parts = buildAiExport({
       name: project.name,
       tree: choice.includeTree ? ascii : null,
       instruction: choice.instruction,
+      maxTokens: choice.maxTokens,
       files: files.map((f) => ({ ...f, path: f.path.slice(tree.path.length + 1).replaceAll("\\", "/") })),
     });
     if (choice.action === "save") {
@@ -474,13 +539,27 @@ async function exportForAi() {
         filters: [{ name: "Markdown", extensions: ["md"] }],
       });
       if (!savePath) return;
-      await invoke("save_text_file", { savePath, content: text });
+      if (parts.length === 1) await invoke("save_text_file", { savePath, content: parts[0].text });
+      else await invoke("save_parts", { savePath, parts: parts.map((p) => p.text) });
+    } else if (parts.length === 1) {
+      await writeText(parts[0].text);
     } else {
-      await writeText(text);
+      await showParts(parts, choice.maxTokens, (text) => attempt(() => writeText(text).then(() => true)));
+    }
+    const saved = state.projects.find((p) => p.id === project.id)?.selections || [];
+    if (choice.selection.length) {
+      await saveSelections([
+        { name: LAST_EXPORT, paths: choice.selection },
+        ...saved.filter((s) => s.name !== LAST_EXPORT),
+      ]);
     }
     const skipped = files.filter((f) => f.skipped).length;
+    const hidden = files.reduce((sum, f) => sum + f.hidden, 0);
+    const length = parts.reduce((sum, p) => sum + p.text.length, 0);
     toast(
-      `${choice.action === "save" ? "Saved" : "Copied"} about ${formatTokens(estimateTokens(text.length))} tokens` +
+      `${choice.action === "save" ? "Saved" : parts.length > 1 ? "Exported" : "Copied"} about ${formatTokens(estimateTokens(length))} tokens` +
+        (parts.length > 1 ? ` in ${parts.length} parts` : "") +
+        (hidden ? `, hid ${plural(hidden, "key or password", "keys and passwords")}` : "") +
         (skipped ? `, left out ${plural(skipped, "file")} (too large or not text)` : ""),
       "success",
       5000
@@ -574,6 +653,9 @@ function start() {
       if (payload.type === "drop" && payload.paths.length && !isModalOpen()) importFolder(payload.paths[0]);
     })
   );
+
+  attempt(() => listen("project-changed", ({ payload }) => payload === state.projectId && refresh()));
+  window.addEventListener("focus", refresh);
 
   render();
   attempt(async () => {

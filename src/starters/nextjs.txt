@@ -1,0 +1,142 @@
+# Next.js (App Router)
+=== public/
+=== src/app/api/health/route.ts
+export function GET() {
+  return Response.json({ status: "ok" });
+}
+=== src/app/globals.css
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 64px 24px;
+}
+=== src/app/layout.tsx
+import type { Metadata } from "next";
+import type { ReactNode } from "react";
+import "./globals.css";
+
+export const metadata: Metadata = {
+  title: "__PROJECT_TITLE__",
+  description: "Built with Next.js",
+};
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html lang="en">
+      <body>{children}</body>
+    </html>
+  );
+}
+=== src/app/page.tsx
+import { Button } from "@/components/ui/button";
+
+export default function Home() {
+  return (
+    <main>
+      <h1>__PROJECT_TITLE__</h1>
+      <p>Edit src/app/page.tsx to get started.</p>
+      <Button>A button</Button>
+    </main>
+  );
+}
+=== src/components/ui/button.tsx
+import type { ComponentProps } from "react";
+import { cn } from "@/lib/utils";
+
+export function Button({ className, ...props }: ComponentProps<"button">) {
+  return <button type="button" className={cn("button", className)} {...props} />;
+}
+=== src/hooks/
+=== src/lib/utils.ts
+/** Joins class names and leaves out the empty ones. */
+export function cn(...names: (string | false | null | undefined)[]) {
+  return names.filter(Boolean).join(" ");
+}
+=== src/types/
+=== .env.example
+# Copy this file to .env.local and fill in the values.
+# Names that start with NEXT_PUBLIC_ are visible in the browser.
+NEXT_PUBLIC_SITE_URL=http://localhost:3000
+=== .gitignore
+node_modules/
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+
+.env
+.env.*
+!.env.example
+
+*.log
+.DS_Store
+Thumbs.db
+=== next.config.ts
+import type { NextConfig } from "next";
+
+const nextConfig: NextConfig = {};
+
+export default nextConfig;
+=== package.json
+{
+  "name": "__PROJECT_NAME__",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^7.1.2"
+  }
+}
+=== README.md
+# __PROJECT_TITLE__
+
+A Next.js app.
+
+```
+npm install
+npm run dev
+```
+
+Then open http://localhost:3000.
+=== tsconfig.json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "jsx": "react-jsx",
+    "incremental": true,
+    "plugins": [{ "name": "next" }],
+    "paths": { "@/*": ["./src/*"] }
+  },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts", ".next/dev/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}

@@ -1,0 +1,107 @@
+# Node.js API
+=== src/config/index.js
+export const config = {
+  port: Number(process.env.PORT) || 3000,
+};
+=== src/controllers/healthController.js
+export function getHealth(req, res) {
+  res.json({ status: "ok" });
+}
+=== src/middleware/errorHandler.js
+export function notFound(req, res) {
+  res.status(404).json({ error: "Not found" });
+}
+
+// Express recognizes an error handler by its four parameters
+export function errorHandler(err, req, res, next) {
+  if (res.headersSent) return next(err);
+  const status = err.status || 500;
+  if (status >= 500) console.error(err);
+  res.status(status).json({ error: status >= 500 ? "Something went wrong" : err.message });
+}
+=== src/models/
+=== src/routes/index.js
+import { Router } from "express";
+import { getHealth } from "../controllers/healthController.js";
+
+export const routes = Router();
+
+routes.get("/health", getHealth);
+=== src/services/
+=== src/utils/
+=== src/app.js
+import express from "express";
+import { errorHandler, notFound } from "./middleware/errorHandler.js";
+import { routes } from "./routes/index.js";
+
+export const app = express();
+
+app.use(express.json());
+app.use("/api", routes);
+app.use(notFound);
+app.use(errorHandler);
+=== src/server.js
+import { app } from "./app.js";
+import { config } from "./config/index.js";
+
+app.listen(config.port, () => {
+  console.log("Listening on http://localhost:" + config.port);
+});
+=== tests/health.test.js
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { app } from "../src/app.js";
+
+test("GET /api/health answers ok", async () => {
+  const server = app.listen(0);
+  try {
+    const response = await fetch("http://localhost:" + server.address().port + "/api/health");
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { status: "ok" });
+  } finally {
+    server.close();
+  }
+});
+=== .env.example
+# Copy this file to .env and fill in the values.
+PORT=3000
+=== .gitignore
+node_modules/
+dist/
+
+.env
+.env.*
+!.env.example
+
+*.log
+.DS_Store
+Thumbs.db
+=== package.json
+{
+  "name": "__PROJECT_NAME__",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=.env src/server.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "^5.3.0"
+  },
+  "engines": {
+    "node": ">=22.9"
+  }
+}
+=== README.md
+# __PROJECT_TITLE__
+
+A web API built with Node.js and Express.
+
+```
+npm install
+npm run dev
+```
+
+Then open http://localhost:3000/api/health. Run the tests with `npm test`.

@@ -1,4 +1,5 @@
 import { loadRepo, MAX_ENTRIES } from "../lib/github.js";
+import { fillName, markName } from "../lib/projectName.js";
 import { entriesToText, parseTree, withoutRoot } from "../lib/treeParser.js";
 import { escapeHtml, icon, plural } from "./dom.js";
 import { openModal } from "./modal.js";
@@ -163,7 +164,7 @@ export function showNewProject({ templates, tab = "blank", location, defaultLoca
           <div class="template ${t.id === selected ? "selected" : ""}">
             <button type="button" class="template-pick" data-template="${escapeHtml(t.id)}" aria-pressed="${t.id === selected}">
               <strong>${escapeHtml(t.name)}</strong>
-              <span>${t.builtIn ? "Starter" : "Yours"}, ${plural(t.entries.length - files, "folder")}, ${plural(files, "file")}</span>
+              <span>${t.builtIn ? "Starter" : "Yours"}, ${plural(files, "file")}${t.entries.some((e) => e.content) ? " with code" : ", all empty"}</span>
             </button>
             ${t.builtIn ? "" : `<button type="button" class="icon-btn danger" data-remove-template="${escapeHtml(t.id)}" title="Delete template">${icon("trash")}</button>`}
           </div>`;
@@ -208,7 +209,8 @@ export function showNewProject({ templates, tab = "blank", location, defaultLoca
       const showTemplates = () => {
         el.querySelector(".template-list").innerHTML = templateList();
         const current = templates.find((t) => t.id === selected);
-        el.querySelector("[data-template-preview]").textContent = current ? entriesToText(current.entries) : "";
+        const entries = current ? fillName(current.entries, name.value.trim() || "my-app") : [];
+        el.querySelector("[data-template-preview]").textContent = entriesToText(entries);
       };
 
       const showLocation = () => {
@@ -229,6 +231,7 @@ export function showNewProject({ templates, tab = "blank", location, defaultLoca
       name.addEventListener("input", () => {
         nameEdited = name.value !== "";
         showLocation();
+        showTemplates();
       });
       getEntries = setupPaste(el, {
         keepRoot: false,
@@ -271,7 +274,7 @@ export function showNewProject({ templates, tab = "blank", location, defaultLoca
       const errorBox = el.querySelector("[data-error]");
       const entries =
         mode === "paste" ? getEntries()
-        : mode === "template" ? templates.find((t) => t.id === selected)?.entries || []
+        : mode === "template" ? fillName(templates.find((t) => t.id === selected)?.entries || [], name)
         : mode === "github" ? getRepoEntries()
         : [];
       const error = !name ? "Enter a project name."
@@ -285,7 +288,21 @@ export function showNewProject({ templates, tab = "blank", location, defaultLoca
   });
 }
 
-export function showSaveTemplate(projectName) {
+/**
+ * `load(includeContents)` resolves with the project's entries, or undefined when it fails.
+ * Resolves with { name, entries }.
+ */
+export function showSaveTemplate(projectName, load) {
+  const loaded = {};
+  const getEntries = async (el) => {
+    const contents = el.querySelector("[name=contents]").checked;
+    loaded[contents] ||= await load(contents);
+    if (!loaded[contents]) return null;
+    return el.querySelector("[name=rename]").checked
+      ? markName(loaded[contents], projectName)
+      : { entries: loaded[contents], places: [] };
+  };
+
   return openModal({
     title: "Save as template",
     confirm: "Save",
@@ -296,10 +313,32 @@ export function showSaveTemplate(projectName) {
         <input type="checkbox" name="contents" />
         <span>Include file contents (text files up to 100 KB)</span>
       </label>
+      <label class="check">
+        <input type="checkbox" name="rename" checked />
+        <span>Replace "${escapeHtml(projectName)}" with the name of each new project</span>
+      </label>
+      <div class="places" data-places></div>
       <div class="notice">The contents of .env and key files are never saved. Check that no other file holds passwords.</div>`,
-    submit: (el) => {
+    setup: (el) => {
+      const box = el.querySelector("[data-places]");
+      let latest = 0;
+      const show = async () => {
+        const run = ++latest;
+        const result = await getEntries(el);
+        if (run !== latest || !result) return;
+        const { places } = result;
+        box.hidden = !el.querySelector("[name=rename]").checked;
+        box.innerHTML = places.length
+          ? places.map((p) => `<div><span>${escapeHtml(p.path)}</span><span class="muted">${plural(p.count, "place")}</span></div>`).join("")
+          : `<span class="muted">The name was not found${el.querySelector("[name=contents]").checked ? "" : " in the file names. Include the contents to look there too"}.</span>`;
+      };
+      el.querySelectorAll("[type=checkbox]").forEach((box) => box.addEventListener("change", show));
+      show();
+    },
+    submit: async (el) => {
       const name = el.querySelector("[name=name]").value.trim();
-      return name ? { name, includeContents: el.querySelector("[name=contents]").checked } : undefined;
+      const result = name && (await getEntries(el));
+      return result ? { name, entries: result.entries } : undefined;
     },
   });
 }
