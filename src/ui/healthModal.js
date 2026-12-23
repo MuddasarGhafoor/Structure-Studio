@@ -51,7 +51,7 @@ export function showHealth(issues, rootPath) {
     return `
       <section class="issue-group">
         <h4 class="${tone}">${title}${fix ? "" : ` <span class="count">${found.length}</span>`}</h4>
-        ${rows}
+        <div class="rows">${rows}</div>
       </section>`;
   };
 

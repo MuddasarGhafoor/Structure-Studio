@@ -317,7 +317,7 @@ export function showSaveTemplate(projectName, load) {
         <input type="checkbox" name="rename" checked />
         <span>Replace "${escapeHtml(projectName)}" with the name of each new project</span>
       </label>
-      <div class="places" data-places></div>
+      <div class="rows places" data-places></div>
       <div class="notice">The contents of .env and key files are never saved. Check that no other file holds passwords.</div>`,
     setup: (el) => {
       const box = el.querySelector("[data-places]");
@@ -330,7 +330,7 @@ export function showSaveTemplate(projectName, load) {
         box.hidden = !el.querySelector("[name=rename]").checked;
         box.innerHTML = places.length
           ? places.map((p) => `<div><span>${escapeHtml(p.path)}</span><span class="muted">${plural(p.count, "place")}</span></div>`).join("")
-          : `<span class="muted">The name was not found${el.querySelector("[name=contents]").checked ? "" : " in the file names. Include the contents to look there too"}.</span>`;
+          : `<div class="muted">The name was not found${el.querySelector("[name=contents]").checked ? "" : " in the file names. Include the contents to look there too"}.</div>`;
       };
       el.querySelectorAll("[type=checkbox]").forEach((box) => box.addEventListener("change", show));
       show();

@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 const PLACEHOLDER: &str = "HIDDEN_SECRET_";
 
 const PASSWORD: &str = "a password or key";
+const DATABASE: &str = "a database password";
 
 #[derive(Debug, PartialEq)]
 pub struct Found {
@@ -14,7 +15,7 @@ pub struct Found {
     pub kind: &'static str,
 }
 
-/// The part to hide is the group "s", or the whole match without one.
+/// The part to hide is the group "s", "t" or "u", or the whole match without one.
 fn patterns() -> &'static [(&'static str, Regex)] {
     static PATTERNS: OnceLock<Vec<(&'static str, Regex)>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
@@ -33,12 +34,12 @@ fn patterns() -> &'static [(&'static str, Regex)] {
             ("an npm token", r"\bnpm_[0-9A-Za-z]{36}"),
             ("a login token", r"\beyJ[0-9A-Za-z_-]{10,}\.eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}"),
             (
-                "a database password",
-                r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?)://[^\s:/@]*:(?P<s>[^\s@/$<{]{4,})@",
+                DATABASE,
+                r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?)://[^\s:/@]*:(?P<s>[^\s@/]{4,})@",
             ),
             (
                 PASSWORD,
-                r#"(?i)(?:password|passwd|pwd|secret|token|api_?-?key|access_?-?key|private_?-?key)["']?\s*(?::|=|=>|:=)\s*["'](?P<s>[^\s"'$<>{}]{8,})["']"#,
+                r#"(?i)(?:password|passwd|pwd|secret|token|api_?-?key|access_?-?key|private_?-?key)["']?\s*(?::|=|=>|:=)\s*(?:"(?P<s>(?:[^\s"\\]|\\\S){8,})"|'(?P<t>(?:[^\s'\\]|\\\S){8,})'|`(?P<u>[^\s`]{8,})`)"#,
             ),
         ]
         .into_iter()
@@ -51,7 +52,7 @@ fn patterns() -> &'static [(&'static str, Regex)] {
 fn value_lines() -> &'static Regex {
     static LINES: OnceLock<Regex> = OnceLock::new();
     LINES.get_or_init(|| {
-        Regex::new(r#"(?m)^[ \t]*(?:export[ \t]+)?[^\s#=][^\r\n=]*=[ \t]*["']?(?P<s>[^\s"'#][^\r\n"']*)"#)
+        Regex::new(r#"(?m)^[ \t]*(?:export[ \t]+)?[^\s#=][^\r\n=]*=[ \t]*(?:"(?P<s>(?:[^"\\\r\n]|\\.)+)"|'(?P<t>[^'\r\n]+)'|(?P<u>["']?[^\s"'#][^\r\n]*))"#)
             .expect("valid pattern")
     })
 }
@@ -61,7 +62,7 @@ fn setting_lines() -> &'static Regex {
     static LINES: OnceLock<Regex> = OnceLock::new();
     LINES.get_or_init(|| {
         Regex::new(
-            r#"(?im)^[ \t-]*[\w.-]*(?:password|passwd|secret|token|api_?-?key|access_?-?key|private_?-?key)[ \t]*[:=][ \t]*(?P<s>[^\s"'#$<>{}\[\]]{8,})[ \t]*\r?$"#,
+            r#"(?im)^[ \t-]*[\w.-]*(?:password|passwd|secret|token|api_?-?key|access_?-?key|private_?-?key)[ \t]*[:=][ \t]*(?P<s>[^\s"'#\[\]][^\s"'\[\]]{7,})[ \t]*(?:[ \t]#[^\r\n]*)?\r?$"#,
         )
         .expect("valid pattern")
     })
@@ -70,6 +71,17 @@ fn setting_lines() -> &'static Regex {
 fn is_settings_file(name: &str) -> bool {
     let name = name.to_lowercase();
     [".yml", ".yaml", ".toml", ".ini", ".conf", ".cfg", ".properties"].iter().any(|s| name.ends_with(s))
+}
+
+/// "${DB_PASSWORD}", "<your-key>" and "$TOKEN" stand for a value that is somewhere else.
+fn is_reference(value: &str) -> bool {
+    static REFERENCE: OnceLock<Regex> = OnceLock::new();
+    REFERENCE
+        .get_or_init(|| {
+            Regex::new(r"[$#]\{[^}]*\}|\$\([^)]*\)|\{\{.*\}\}|<%.*%>|^\$(?:[A-Za-z_]+|[A-Z_][A-Z0-9_]*)$|^\{[^{}]*\}$|^<[^<>]*>$")
+                .expect("valid pattern")
+        })
+        .is_match(value)
 }
 
 /// Words such as "access_token" are names, not secrets.
@@ -82,8 +94,9 @@ pub fn find(name: &str, text: &str) -> Vec<Found> {
     let mut all = Vec::new();
     let mut add = |kind, regex: &Regex| {
         for found in regex.captures_iter(text) {
-            let part = found.name("s").or_else(|| found.get(0)).expect("a match");
-            if kind != PASSWORD || looks_random(part.as_str()) {
+            let part = ["s", "t", "u"].iter().find_map(|g| found.name(g)).or_else(|| found.get(0)).expect("a match");
+            let certain = kind != PASSWORD && kind != DATABASE;
+            if certain || (!is_reference(part.as_str()) && (kind == DATABASE || looks_random(part.as_str()))) {
                 all.push(Found { range: part.range(), kind });
             }
         }

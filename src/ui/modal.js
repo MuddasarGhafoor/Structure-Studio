@@ -1,4 +1,5 @@
 import { escapeHtml, icon } from "./dom.js";
+import { setupSelects } from "./select.js";
 
 export const isModalOpen = () => Boolean(document.querySelector(".modal-overlay"));
 
@@ -8,6 +9,8 @@ export const isModalOpen = () => Boolean(document.querySelector(".modal-overlay"
  */
 export function openModal({ title, body, confirm = "OK", cancel = true, extra = "", wide = false, size = "", setup, submit }) {
   return new Promise((resolve) => {
+    // An old message would cover the buttons of the dialog
+    document.querySelector(".toast")?.remove();
     const previousFocus = document.activeElement;
     const overlay = document.createElement("div");
     overlay.className = "modal-overlay";
@@ -32,7 +35,8 @@ export function openModal({ title, body, confirm = "OK", cancel = true, extra = 
       resolve(value);
     };
     const onKey = (e) => {
-      if (e.key === "Escape") {
+      // Only the dialog on top reacts
+      if (e.key === "Escape" && overlay === [...document.querySelectorAll(".modal-overlay")].pop()) {
         e.stopPropagation();
         close(null);
       }
@@ -50,9 +54,27 @@ export function openModal({ title, body, confirm = "OK", cancel = true, extra = 
     });
     document.addEventListener("keydown", onKey, true);
     document.body.appendChild(overlay);
+    setupSelects(overlay);
     setup?.(overlay, close);
     (overlay.querySelector("[autofocus]") || overlay.querySelector("[data-confirm]")).focus();
   });
+}
+
+/** Resolves with true when the action was confirmed. */
+export async function showConfirm({ title, text, detail = "", confirm, danger = false }) {
+  const sure = await openModal({
+    title,
+    confirm,
+    body: `<p>${escapeHtml(text)}</p>${detail ? `<div class="path">${escapeHtml(detail)}</div>` : ""}`,
+    // Enter does not delete anything by accident
+    setup: (el) => {
+      if (!danger) return;
+      el.querySelector("[data-confirm]").classList.add("danger");
+      el.querySelector(".modal-footer [data-close]").setAttribute("autofocus", "");
+    },
+    submit: () => true,
+  });
+  return Boolean(sure);
 }
 
 export function showPrompt(title, value = "", placeholder = "", confirm = "OK") {

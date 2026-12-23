@@ -1,3 +1,4 @@
+import logo from "./assets/logo.svg";
 import { escapeHtml, icon } from "./ui/dom.js";
 
 const FILE_COLORS = {
@@ -29,7 +30,7 @@ export const shell = () => `
       </section>
     </div>
     <div id="welcome">
-      <div class="welcome-icon">${icon("logo")}</div>
+      <img class="welcome-logo" src="${logo}" alt="" />
       <h2>Welcome to Structure Studio</h2>
       <p>Create a project, paste a structure from an AI chat, or drop a folder here to import it.</p>
       <div class="welcome-actions">
@@ -58,7 +59,7 @@ export function sidebar(state, dark) {
     .join("");
   return `
     <div class="brand">
-      <span class="logo">${icon("logo")}</span>
+      <img class="logo" src="${logo}" alt="" />
       <h1>Structure Studio</h1>
       <button class="icon-btn" data-action="theme" title="${dark ? "Light mode" : "Dark mode"}">${icon(dark ? "sun" : "moon")}</button>
     </div>

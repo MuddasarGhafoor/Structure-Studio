@@ -22,7 +22,7 @@ export function showParts(parts, limit, copy) {
     cancel: false,
     body: `
       <p class="muted">Paste each part as its own message, in this order. The AI is asked to wait for the last one.</p>
-      <div class="parts">${parts.map(row).join("")}</div>`,
+      <div class="rows parts">${parts.map(row).join("")}</div>`,
     setup: (el) => {
       const buttons = [...el.querySelectorAll("[data-part]")];
       const next = (i) => buttons.forEach((b, n) => b.classList.toggle("primary", n === i));

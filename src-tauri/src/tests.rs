@@ -310,6 +310,29 @@ fn deleted_items_can_be_restored() {
 }
 
 #[test]
+fn passwords_with_special_characters_are_hidden() {
+    let hidden = |name: &str, text: &str| {
+        let (hidden, _) = secrets::hide(name, text);
+        assert_eq!(secrets::restore(name, text, &hidden), (text.to_string(), 0));
+        hidden
+    };
+    for password in ["Blue$Horse77", "Blue{Horse}77", "<Blue>Horse77", "Blue#Horse77", "$ecret-Horse7", "Blue\\\"Horse77"] {
+        assert_eq!(hidden("a.js", &format!("password = \"{password}\"")), "password = \"HIDDEN_SECRET_1\"");
+    }
+    assert_eq!(hidden("a.js", "password: \"it's-Horse77\""), "password: \"HIDDEN_SECRET_1\"");
+    assert_eq!(hidden("a.js", "password: `Blue$Horse77`"), "password: `HIDDEN_SECRET_1`");
+    assert_eq!(hidden("a.js", "postgres://me:Blue$Horse77@host/db"), "postgres://me:HIDDEN_SECRET_1@host/db");
+    assert_eq!(hidden("a.yml", "password: Blue$Horse#77 # live\n"), "password: HIDDEN_SECRET_1 # live\n");
+    assert_eq!(hidden(".env", "A=\"it's\"\r\nB=x'y\r\nC='a\"b'\r\nD=\"open\r\nE=\"\"\r\n"),
+        "A=\"HIDDEN_SECRET_1\"\r\nB=HIDDEN_SECRET_2\r\nC='HIDDEN_SECRET_3'\r\nD=HIDDEN_SECRET_4\r\nE=\"\"\r\n");
+    // These name a value that is somewhere else
+    for text in ["password = \"${DB_PASSWORD_1}\"", "token: \"<your-token-1>\"", "secret = \"$SECRET_KEY_1\"", "api_key: \"{{ key1 }}\"",
+        "secret: \"{{secret1}}\"", "postgres://me:${PASS}@host", "postgres://{user}:{password1}@host", "mysql://me:$PASSWORD@host"] {
+        assert_eq!(secrets::hide("a.js", text).1, 0, "{text}");
+    }
+}
+
+#[test]
 fn secrets_are_hidden_and_put_back() {
     let key = format!("ghp_{}", "a1B2".repeat(9));
     let code = format!(

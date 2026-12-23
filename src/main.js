@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { ask, open, save } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 
 import { compareFile, parseReply } from "./lib/aiReply.js";
 import { buildAiExport, estimateTokens, formatTokens } from "./lib/aiExport.js";
@@ -15,7 +15,7 @@ import { showFilters, showImport } from "./ui/filters.js";
 import { fixFor, showHealth } from "./ui/healthModal.js";
 import { showTreeImage } from "./ui/imageModal.js";
 import { showParts } from "./ui/partsModal.js";
-import { isModalOpen, showPrompt } from "./ui/modal.js";
+import { isModalOpen, showConfirm, showPrompt } from "./ui/modal.js";
 import { openPalette } from "./ui/palette.js";
 import { showNewProject, showPasteTree, showSaveTemplate } from "./ui/structureModals.js";
 import { enableTreeDrag } from "./ui/treeDrag.js";
@@ -185,8 +185,8 @@ async function newProject(tab) {
         return template;
       }),
     removeTemplate: async (template) => {
-      const sure = await ask(`Delete the template "${template.name}"?`, {
-        title: "Delete template", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel",
+      const sure = await showConfirm({
+        title: "Delete template", text: `Delete the template "${template.name}"? This cannot be undone.`, confirm: "Delete", danger: true,
       });
       if (!sure) return false;
       return (await attempt(async () => (await invoke("delete_template", { templateId: template.id }), true))) || false;
@@ -225,14 +225,16 @@ async function renameProject(id) {
 
 async function deleteProject(id) {
   const project = state.projects.find((p) => p.id === id);
-  const sure = await attempt(() =>
+  const sure = await showConfirm(
     project.is_imported
-      ? ask(`Remove "${project.name}" from Structure Studio?\nThe folder on your computer will not be deleted.`, {
-          title: "Remove project", kind: "info", okLabel: "Remove", cancelLabel: "Cancel",
-        })
-      : ask(`Delete "${project.name}"?\nThis folder will be moved to the Recycle Bin:\n${project.path}`, {
-          title: "Delete project", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel",
-        })
+      ? {
+          title: "Remove project", confirm: "Remove",
+          text: `Remove "${project.name}" from Structure Studio? The folder on your computer will not be deleted.`,
+        }
+      : {
+          title: "Delete project", confirm: "Delete", danger: true,
+          text: `Delete "${project.name}"? This folder will be moved to the Recycle Bin:`, detail: project.path,
+        }
   );
   if (!sure) return;
   await attempt(async () => {

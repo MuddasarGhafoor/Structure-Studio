@@ -1,6 +1,7 @@
 import { svgUrl, treeSvg } from "../lib/treeImage.js";
 import { icon } from "./dom.js";
 import { openModal } from "./modal.js";
+import { selectField } from "./select.js";
 
 /** Resolves with { image, format: "png" | "svg" }. */
 export function showTreeImage(tree, dark) {
@@ -13,18 +14,18 @@ export function showTreeImage(tree, dark) {
     extra: `<button type="button" class="btn" data-svg>${icon("save")} Save SVG</button>`,
     body: `
       <div class="row options">
-        <label>Theme
-          <select name="theme">
-            <option value="light">Light</option>
-            <option value="dark" ${dark ? "selected" : ""}>Dark</option>
-          </select>
-        </label>
-        <label>Levels
-          <select name="depth">
-            <option value="0">All</option>
-            ${[1, 2, 3, 4, 5].map((n) => `<option value="${n}">${n}</option>`).join("")}
-          </select>
-        </label>
+        <div class="option">Theme
+          ${selectField({
+            name: "theme", label: "Theme", value: dark ? "dark" : "light",
+            options: [{ value: "light", label: "Light" }, { value: "dark", label: "Dark" }],
+          })}
+        </div>
+        <div class="option">Levels
+          ${selectField({
+            name: "depth", label: "Levels", value: 0,
+            options: [{ value: 0, label: "All" }, ...[1, 2, 3, 4, 5].map((n) => ({ value: n, label: String(n) }))],
+          })}
+        </div>
         <label class="check"><input type="checkbox" name="folders" /> <span>Folders only</span></label>
       </div>
       <div class="image-preview"><img alt="Preview of the image" /></div>`,

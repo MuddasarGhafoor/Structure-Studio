@@ -2,6 +2,7 @@ import { estimateTokens, formatTokens, isBinary, mayHoldSecrets, selectedByDefau
 import { filesBelow, inFolderTick, packSelection, unpackSelection } from "../lib/selections.js";
 import { escapeHtml, icon, plural } from "./dom.js";
 import { openModal } from "./modal.js";
+import { selectField } from "./select.js";
 
 /** This selection is saved by itself after every export. */
 export const LAST_EXPORT = "Last export";
@@ -33,7 +34,7 @@ export function showAiExport(tree, { changed, selections, saveSelections, maxTok
       : !node.is_dir && mayHoldSecrets(node.name) ? "may hold secrets"
       : node.is_dir ? "" : formatSize(node.size);
     return `
-      <div class="pick-row" style="padding-left:${depth * 18}px">
+      <div class="pick-row" style="padding-left:${8 + depth * 18}px">
         ${node.is_dir
           ? `<button type="button" class="chevron ${expanded ? "expanded" : ""}" data-toggle="${escapeHtml(node.path)}" aria-label="Expand">${icon("chevron")}</button>`
           : `<span class="chevron"></span>`}
@@ -89,14 +90,14 @@ export function showAiExport(tree, { changed, selections, saveSelections, maxTok
         </span>
       </div>
       <div class="pick-list"></div>
-      <label class="check">
+      <div class="check">
         <span>Split into parts of about</span>
-        <select name="split">
-          <option value="0">No split</option>
-          ${PART_SIZES.map((n) => `<option value="${n}" ${n === maxTokens ? "selected" : ""}>${n / 1000}k tokens</option>`).join("")}
-        </select>
+        ${selectField({
+          name: "split", label: "Size of each part", value: maxTokens,
+          options: [{ value: 0, label: "No split" }, ...PART_SIZES.map((n) => ({ value: n, label: `${n / 1000}k tokens` }))],
+        })}
         <span class="muted" data-parts></span>
-      </label>`,
+      </div>`,
     setup: (el) => {
       const list = el.querySelector(".pick-list");
       const presets = el.querySelector("[data-presets]");
